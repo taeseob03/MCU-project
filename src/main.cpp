@@ -428,6 +428,146 @@ bool sonar_update() {
   return true;
 }
 
+// ── DC 모터 (TB6612FNG + GA12-N20) : 차량 윈치 ────────
+// VM -> 어댑터 +5V,  VCC -> UNO 5V,  GND -> 공통 GND
+// PWMA -> D5,  AIN1 -> D7,  AIN2 -> D8,  STBY -> UNO 5V (항상 동작)
+// AO1, AO2 -> 모터
+//
+// 11차시와 다른 점
+//   PWMA : D9(Timer1, 20kHz) -> D5(Timer0)   D9 와 Timer1 은 서보가 쓴다
+//   AIN1/AIN2 : A4/A5 -> D7/D8               A4, A5 는 신호등 LED
+//   STBY : A0 -> 5V 고정                      A0 는 릴레이. 핀이 모자란다
+//     TB6612 입력 핀은 칩 안에 200k 풀다운이 있어서 UNO 부팅 중에는
+//     AIN1 = AIN2 = L (정지) 로 읽힌다 -> STBY 를 늦게 켜지 않아도 모터가 안 움직인다
+//
+// 속도 PWM : Timer0 은 millis() 가 쓰므로 주기(분주, 모드)는 건드리지 않는다.
+//   아두이노가 이미 Timer0 을 Fast PWM (TOP = 255, 분주 64, 약 976Hz) 으로 설정해 두었다.
+//   우리는 D5 = OC0B 출력만 켜고 (COM0B1, 6차시 Table 16-6 비반전), 듀티는 OCR0B 로 정한다.
+//   듀티 (%) = (OCR0B + 1) / 256 x 100   (11차시 set_duty 와 같은 계산, TOP 만 255)
+const int PWMA_PIN = 5; // 속도   : D5 (PD5, OC0B)
+const int AIN1_PIN = 7; // 방향 1 : D7 (PD7)
+const int AIN2_PIN = 8; // 방향 2 : D8 (PB0)
+
+// percent : 1 ~ 100
+void set_duty(int percent) {
+  if (percent < 1) { percent = 1; }
+  if (percent > 100) { percent = 100; }
+  OCR0B = (long)percent * 256 / 100 - 1; // 100% -> 255
+}
+
+void motor_forward(int percent) { // 정회전 : AIN1 H, AIN2 L (11차시 실습 3)
+  set_duty(percent);
+  digitalWrite(AIN2_PIN, LOW);
+  digitalWrite(AIN1_PIN, HIGH);
+}
+
+void motor_reverse(int percent) { // 역회전 : AIN1 L, AIN2 H
+  set_duty(percent);
+  digitalWrite(AIN1_PIN, LOW);
+  digitalWrite(AIN2_PIN, HIGH);
+}
+
+void motor_brake() { // 브레이크 : AIN1 H, AIN2 H -> 모터 양 끝을 GND 쪽으로 단락, 빨리 멈춤 (실습 2)
+  digitalWrite(AIN1_PIN, HIGH);
+  digitalWrite(AIN2_PIN, HIGH);
+}
+
+void motor_stop() { // 정지 : AIN1 L, AIN2 L -> 관성으로 멈춤
+  digitalWrite(AIN1_PIN, LOW);
+  digitalWrite(AIN2_PIN, LOW);
+  set_duty(100); // 정지 모드는 PWMA 가 H 여야 한다 (11차시 실습 3)
+}
+
+void motor_begin() {
+  pinMode(PWMA_PIN, OUTPUT);
+  pinMode(AIN1_PIN, OUTPUT);
+  pinMode(AIN2_PIN, OUTPUT);
+  motor_stop();
+  TCCR0A = TCCR0A | (1 << COM0B1); // OC0B(D5) 로 PWM 출력 켜기. 모드, 분주는 그대로
+}
+
+// ── 윈치 : 초음파 거리를 보고 차량을 끌어오고 / 되돌린다 ──
+// 줄을 고리로 걸어서 정회전 = 차가 위병소로, 역회전 = 차가 출발점으로.
+// 실제 방향이 반대면 전원을 끄고 모터 선 2 개를 맞바꾼다 (11차시와 같음).
+//
+// 멈추는 기준은 시간이 아니라 초음파 거리 -> 줄이 조금 미끄러져도 정지선에서 멈춘다.
+// 방향을 바꿀 때는 먼저 멈추고 잠깐 쉰 뒤 바꾼다 (11차시 주의사항 : 정회전 -> 정지 -> 역회전)
+const float WINCH_STOP_CM = 8.0;           // 정지선 (HC-SR04 는 2cm 안쪽을 못 잰다)
+const float WINCH_HOME_CM = 40.0;          // 출발점 (이보다 멀어지면 도착)
+const unsigned long WINCH_PAUSE_MS = 300;  // 방향 바꾸기 전 쉬는 시간
+const unsigned long WINCH_TIMEOUT_MS = 15000; // 이 시간 안에 못 가면 멈춘다 (줄 걸림, 모터 막힘 보호)
+// 윈치 속도 (%). 빠르면 드럼이 줄 위에서 헛돈다. 너무 낮으면 마찰 때문에 출발을 못 한다 (11차시)
+const int WINCH_SPEED = 40;
+
+const byte WINCH_IDLE = 0;     // 멈춤
+const byte WINCH_WAIT = 1;     // 출발 전 잠깐 쉬는 중
+const byte WINCH_APPROACH = 2; // 위병소로 끌어오는 중
+const byte WINCH_RETURN = 3;   // 출발점으로 되돌리는 중
+
+byte winch_state = WINCH_IDLE;
+byte winch_next = WINCH_IDLE;      // WAIT 가 끝나면 시작할 동작
+int winch_speed = 100;             // 속도 (%)
+unsigned long winch_ms = 0;        // 지금 상태를 시작한 시각
+
+// 명령 : 위병소로 끌어오기 / 출발점으로 되돌리기. 일단 멈추고 WINCH_PAUSE_MS 뒤에 출발
+void winch_start(byte dir, int percent) {
+  motor_stop();
+  winch_next = dir;
+  winch_speed = percent;
+  winch_state = WINCH_WAIT;
+  winch_ms = millis();
+}
+void winch_approach(int percent) { winch_start(WINCH_APPROACH, percent); }
+void winch_return(int percent) { winch_start(WINCH_RETURN, percent); }
+
+// 명령 : 즉시 정지 (수상 차량 보고 성공 등)
+void winch_brake() {
+  motor_brake();
+  winch_state = WINCH_IDLE;
+}
+
+// loop 에서 계속 부른다
+void winch_update() {
+  if (winch_state == WINCH_IDLE) {
+    return;
+  }
+
+  if (winch_state == WINCH_WAIT) {
+    if (millis() - winch_ms < WINCH_PAUSE_MS) {
+      return;
+    }
+    winch_state = winch_next;
+    winch_ms = millis();
+    if (winch_state == WINCH_APPROACH) {
+      motor_forward(winch_speed);
+    } else {
+      motor_reverse(winch_speed);
+    }
+    return;
+  }
+
+  // 너무 오래 돌면 멈춘다
+  if (millis() - winch_ms > WINCH_TIMEOUT_MS) {
+    motor_stop();
+    winch_state = WINCH_IDLE;
+    Serial.println("[winch] timeout");
+    return;
+  }
+
+  // car_distance : 초음파 최근 3개 중앙값. -1 (못 잼) 이면 판단하지 않는다
+  if (car_distance < 0) {
+    return;
+  }
+  if (winch_state == WINCH_APPROACH && car_distance <= WINCH_STOP_CM) {
+    winch_brake(); // 정지선 도착 -> 바로 멈춤
+    Serial.println("[winch] arrived");
+  } else if (winch_state == WINCH_RETURN && car_distance >= WINCH_HOME_CM) {
+    motor_stop();
+    winch_state = WINCH_IDLE;
+    Serial.println("[winch] home");
+  }
+}
+
 // ── 부저 (수동 부저) : 효과음 ─────────────────────────
 // D10 -> 220옴 -> 부저(+),  부저(-) -> GND
 //   6차시 회로도는 핀에 직접 연결이지만 220옴을 직렬로 넣었다.
@@ -634,6 +774,7 @@ void setup() {
   light_begin();
   servo_begin();
   buzzer_begin();
+  motor_begin();
 
   // 켜자마자 다이얼 위치의 채널로 시작 (처음엔 히스테리시스 없이 바로 계산)
   pot_last = read_pot();
@@ -661,7 +802,12 @@ void loop() {
   light_update();
   buzzer_update();
 
-  // ── [테스트] SW1 차단기, SW2 무전음, SW3 사이렌 켜기/끄기, SW4 총성 3발 ── (FSM 만들면 지울 것)
+  // 초음파 거리 갱신 -> 윈치가 그 거리를 보고 멈춘다
+  bool new_dist = sonar_update();
+  winch_update();
+
+  // ── [테스트] SW1 차단기, SW2 윈치 끌어오기, SW3 윈치 되돌리기, SW4 총성 + 윈치 브레이크 ──
+  //    (FSM 만들면 지울 것)
   byte ev = sw_take();
 
   if (ev & 0x01) {
@@ -674,26 +820,22 @@ void loop() {
     }
   }
   if (ev & 0x02) {
-    sound_start(SND_RADIO, SND_LEN(SND_RADIO), false);
-    Serial.println("radio");
+    winch_approach(WINCH_SPEED);
+    Serial.println("winch approach");
   }
   if (ev & 0x04) {
-    if (snd_seq == SND_SIREN) {
-      sound_off();
-      Serial.println("siren off");
-    } else {
-      sound_start(SND_SIREN, SND_LEN(SND_SIREN), true);
-      Serial.println("siren on");
-    }
+    winch_return(WINCH_SPEED);
+    Serial.println("winch return");
   }
   if (ev & 0x08) {
     sound_shot(3); // 3발
     light_fire_flash();
-    Serial.println("shot x3");
+    winch_brake(); // 사격 -> 차량 즉시 정지
+    Serial.println("shot x3 + brake");
   }
 
   // ── [테스트] 초음파 거리 출력 ── (FSM 만들면 지울 것)
-  if (sonar_update()) {
+  if (new_dist) {
     Serial.print("Distance : ");
     Serial.print(car_distance, 1);
     Serial.println(" cm");
