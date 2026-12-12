@@ -155,8 +155,9 @@ bool pot_update() {
 }
 
 // ── LED 신호등 ────────────────────────────────────────
-// 핀 -> 220옴 -> LED(긴 다리) -> LED(짧은 다리) -> GND   (Active High : HIGH = 켜짐)
-// 강의 보드(D2 ~ D9)는 Active Low 라 값을 뒤집었지만, 여기는 직접 배선해서 뒤집지 않는다.
+// +5V -> 220옴 -> LED(긴 다리) -> LED(짧은 다리) -> 핀   (강의 자료와 같은 Active Low)
+// 핀이 LOW 면 전류가 흘러 켜지고, HIGH 면 양쪽이 5V 라 꺼진다
+//   -> 강의의 led_write 처럼 값을 뒤집어서 내보낸다
 const int RED_PIN = A3;    // 정지
 const int YELLOW_PIN = A4; // 시동 끄기 · 운전자 하차
 const int GREEN_PIN = A5;  // 통과 허가
@@ -179,17 +180,20 @@ bool light_blink_on = false;       // 점멸 : 지금 켜진 차례인가
 unsigned long fire_flash_end = 0;  // 사격 번쩍임이 끝나는 시각 (0 = 번쩍임 없음)
 
 // LED 3개를 한 번에 정한다 (true = 켜기)
+// 회로가 Active Low 라서 켜기 = LOW, 끄기 = HIGH 로 뒤집어 내보낸다
 void light_write(bool red, bool yellow, bool green) {
-  digitalWrite(RED_PIN, red ? HIGH : LOW);
-  digitalWrite(YELLOW_PIN, yellow ? HIGH : LOW);
-  digitalWrite(GREEN_PIN, green ? HIGH : LOW);
+  digitalWrite(RED_PIN, red ? LOW : HIGH);
+  digitalWrite(YELLOW_PIN, yellow ? LOW : HIGH);
+  digitalWrite(GREEN_PIN, green ? LOW : HIGH);
 }
 
 void light_begin() {
+  // 출력으로 바꾸기 전에 꺼진 값(HIGH)부터 써 둔다
+  //   pinMode 를 먼저 하면 잠깐 LOW 가 나가서 LED 가 한 번 번쩍인다 (12차시 릴레이와 같은 이유)
+  light_write(false, false, false);
   pinMode(RED_PIN, OUTPUT);
   pinMode(YELLOW_PIN, OUTPUT);
   pinMode(GREEN_PIN, OUTPUT);
-  light_write(false, false, false);
 }
 
 // 신호등 모드를 바꾼다. 실제로 켜고 끄는 일은 light_update() 가 한다
