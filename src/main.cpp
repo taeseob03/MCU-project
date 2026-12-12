@@ -154,9 +154,93 @@ bool pot_update() {
   return update_channel(read_pot());
 }
 
+// ── LED 신호등 ────────────────────────────────────────
+// 핀 -> 220옴 -> LED(긴 다리) -> LED(짧은 다리) -> GND   (Active High : HIGH = 켜짐)
+// 강의 보드(D2 ~ D9)는 Active Low 라 값을 뒤집었지만, 여기는 직접 배선해서 뒤집지 않는다.
+const int RED_PIN = A3;    // 정지
+const int YELLOW_PIN = A4; // 시동 끄기 · 운전자 하차
+const int GREEN_PIN = A5;  // 통과 허가
+
+// 신호등 모드 : 지금 어떻게 켜져 있어야 하는지를 변수 하나로 관리한다
+const byte LIGHT_OFF = 0;       // 모두 끔
+const byte LIGHT_RED = 1;       // 빨강 (검문 1단계 : 정지)
+const byte LIGHT_YELLOW = 2;    // 노랑 (검문 2단계 : 시동 끄기, 하차)
+const byte LIGHT_GREEN = 3;     // 초록 (통과 허가)
+const byte LIGHT_RED_BLINK = 4; // 빨강 빠른 점멸 (정지 불응, 비상)
+const byte LIGHT_ALL_BLINK = 5; // 3개 동시 점멸 (통신 두절)
+
+const unsigned long RED_BLINK_MS = 100; // 빨강 빠른 점멸 : 100ms 마다 켜짐/꺼짐
+const unsigned long ALL_BLINK_MS = 500; // 전체 점멸 : 500ms 마다 켜짐/꺼짐
+const unsigned long FIRE_FLASH_MS = 150; // 사격 : 3개가 순간 켜져 있는 시간
+
+byte light_mode = LIGHT_OFF;
+unsigned long light_toggle_ms = 0; // 점멸 : 마지막으로 바꾼 시각
+bool light_blink_on = false;       // 점멸 : 지금 켜진 차례인가
+unsigned long fire_flash_end = 0;  // 사격 번쩍임이 끝나는 시각 (0 = 번쩍임 없음)
+
+// LED 3개를 한 번에 정한다 (true = 켜기)
+void light_write(bool red, bool yellow, bool green) {
+  digitalWrite(RED_PIN, red ? HIGH : LOW);
+  digitalWrite(YELLOW_PIN, yellow ? HIGH : LOW);
+  digitalWrite(GREEN_PIN, green ? HIGH : LOW);
+}
+
+void light_begin() {
+  pinMode(RED_PIN, OUTPUT);
+  pinMode(YELLOW_PIN, OUTPUT);
+  pinMode(GREEN_PIN, OUTPUT);
+  light_write(false, false, false);
+}
+
+// 신호등 모드를 바꾼다. 실제로 켜고 끄는 일은 light_update() 가 한다
+void light_set(byte mode) {
+  light_mode = mode;
+  light_blink_on = true;           // 점멸은 켜진 상태부터 시작
+  light_toggle_ms = millis();
+}
+
+// 사격 : 3개를 FIRE_FLASH_MS 동안 켰다가 원래 모드로 돌아간다
+void light_fire_flash() {
+  fire_flash_end = millis() + FIRE_FLASH_MS;
+}
+
+// loop 에서 계속 부른다. delay 없이 millis 로 점멸 박자를 맞춘다
+//   (나중에 Timer1 20ms 게임 틱이 생기면 박자를 틱에 맞출 수 있다)
+void light_update() {
+  unsigned long now = millis();
+
+  // 사격 번쩍임이 진행 중이면 다른 모드보다 먼저
+  if (fire_flash_end != 0) {
+    if ((long)(now - fire_flash_end) < 0) {
+      light_write(true, true, true);
+      return;
+    }
+    fire_flash_end = 0; // 끝 -> 아래에서 원래 모드로 돌아감
+  }
+
+  // 점멸 모드면 정해진 간격마다 켜짐/꺼짐을 뒤집는다
+  if (light_mode == LIGHT_RED_BLINK || light_mode == LIGHT_ALL_BLINK) {
+    unsigned long interval = (light_mode == LIGHT_RED_BLINK) ? RED_BLINK_MS : ALL_BLINK_MS;
+    if (now - light_toggle_ms >= interval) {
+      light_toggle_ms = now;
+      light_blink_on = !light_blink_on;
+    }
+  }
+
+  switch (light_mode) {
+    case LIGHT_RED:       light_write(true, false, false); break;
+    case LIGHT_YELLOW:    light_write(false, true, false); break;
+    case LIGHT_GREEN:     light_write(false, false, true); break;
+    case LIGHT_RED_BLINK: light_write(light_blink_on, false, false); break;
+    case LIGHT_ALL_BLINK: light_write(light_blink_on, light_blink_on, light_blink_on); break;
+    default:              light_write(false, false, false); break; // LIGHT_OFF
+  }
+}
+
 void setup() {
   Serial.begin(9600);
   sw_begin();
+  light_begin();
 
   // 켜자마자 다이얼 위치의 채널로 시작 (처음엔 히스테리시스 없이 바로 계산)
   radio_ch = read_pot() / CH_WIDTH + 1;
@@ -166,4 +250,6 @@ void loop() {
   if (pot_update()) {
     // 나중에 : 부저 "틱", PC 에 현재 채널 알림
   }
+
+  light_update();
 }
