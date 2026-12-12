@@ -170,8 +170,8 @@ const byte LIGHT_GREEN = 3;     // 초록 (통과 허가)
 const byte LIGHT_RED_BLINK = 4; // 빨강 빠른 점멸 (정지 불응, 비상)
 const byte LIGHT_ALL_BLINK = 5; // 3개 동시 점멸 (통신 두절)
 
-const unsigned long RED_BLINK_MS = 100; // 빨강 빠른 점멸 : 100ms 마다 켜짐/꺼짐
-const unsigned long ALL_BLINK_MS = 500; // 전체 점멸 : 500ms 마다 켜짐/꺼짐
+const unsigned long RED_BLINK_MS = 100;  // 빨강 빠른 점멸 : 100ms 마다 켜짐/꺼짐
+const unsigned long ALL_BLINK_MS = 500;  // 전체 점멸 : 500ms 마다 켜짐/꺼짐
 const unsigned long FIRE_FLASH_MS = 150; // 사격 : 3개가 순간 켜져 있는 시간
 
 byte light_mode = LIGHT_OFF;
@@ -199,7 +199,7 @@ void light_begin() {
 // 신호등 모드를 바꾼다. 실제로 켜고 끄는 일은 light_update() 가 한다
 void light_set(byte mode) {
   light_mode = mode;
-  light_blink_on = true;           // 점멸은 켜진 상태부터 시작
+  light_blink_on = true; // 점멸은 켜진 상태부터 시작
   light_toggle_ms = millis();
 }
 
@@ -232,19 +232,101 @@ void light_update() {
   }
 
   switch (light_mode) {
-    case LIGHT_RED:       light_write(true, false, false); break;
-    case LIGHT_YELLOW:    light_write(false, true, false); break;
-    case LIGHT_GREEN:     light_write(false, false, true); break;
-    case LIGHT_RED_BLINK: light_write(light_blink_on, false, false); break;
-    case LIGHT_ALL_BLINK: light_write(light_blink_on, light_blink_on, light_blink_on); break;
-    default:              light_write(false, false, false); break; // LIGHT_OFF
+  case LIGHT_RED:
+    light_write(true, false, false);
+    break;
+  case LIGHT_YELLOW:
+    light_write(false, true, false);
+    break;
+  case LIGHT_GREEN:
+    light_write(false, false, true);
+    break;
+  case LIGHT_RED_BLINK:
+    light_write(light_blink_on, false, false);
+    break;
+  case LIGHT_ALL_BLINK:
+    light_write(light_blink_on, light_blink_on, light_blink_on);
+    break;
+  default:
+    light_write(false, false, false);
+    break; // LIGHT_OFF
   }
+}
+
+// ── 서보 (SG90) : 차단기 ──────────────────────────────
+// 갈색 -> 어댑터 - (= UNO GND 공통), 빨강 -> 어댑터 +5V, 주황 -> D9
+//
+// 펄스 만드는 방법 : Timer1 하드웨어 PWM (10차시 "하드웨어 PWM : Timer1 -> D9(OC1A)")
+//   타이머가 D9 를 직접 HIGH/LOW 로 바꾸므로 한 번 설정하면 CPU 가 할 일이 없다.
+//   10차시 실습처럼 인터럽트에서 핀을 바꾸면, NeoPixel show() 가 인터럽트를
+//   잠깐 끌 때 펄스가 길어져 차단기가 떨린다 -> 그래서 하드웨어 PWM 을 쓴다.
+//
+// 주기 20ms (50Hz) 만들기 : 11차시 실습 3 의 Fast PWM 모드 14 와 같은 설정
+//   16MHz / 분주 8 = 2MHz -> 한 칸 0.5us (1us = 2칸)
+//   20ms = 20000us = 40000칸 -> ICR1 = 40000 - 1 = 39999
+//   펄스 폭 : OCR1A = us x 2   (예 : 1500us -> 3000)
+const int SERVO_PIN = 9;        // D9 = PB1 = OC1A (Timer1 출력 핀이라 바꿀 수 없음)
+const int PULSE_MIN = 500;      // 0도   펄스 폭 (us)  10차시와 같은 값
+const int PULSE_MAX = 2400;     // 180도 펄스 폭 (us)
+const int GATE_OPEN_DEG = 90;   // 차단기 열림 (막대 올림) : 조립 후 맞추기
+const int GATE_CLOSE_DEG = 180; // 차단기 닫힘 (막대 내림) : 조립 후 맞추기
+
+bool gate_is_open = false; // 지금 차단기가 열려 있는가
+
+// 각도(0 ~ 180) -> 펄스 폭 -> OCR1A  (10차시 servo_write 와 같은 계산)
+void servo_write(int angle) {
+  if (angle < 0) {
+    angle = 0;
+  }
+  if (angle > 180) {
+    angle = 180;
+  }
+
+  // 0도 = 500us, 180도 = 2400us 사이를 비례로 나눈다
+  //   long 으로 계산 : 180 x 1900 = 342000 은 int(최대 32767) 를 넘는다
+  long us = PULSE_MIN + (long)angle * (PULSE_MAX - PULSE_MIN) / 180;
+
+  OCR1A = us * 2; // 1us = 2칸. 16비트 레지스터지만 avr-gcc 가 알아서 나눠 쓴다
+}
+
+void servo_begin() {
+  pinMode(SERVO_PIN, OUTPUT); // OC1A 가 핀으로 나가려면 출력이어야 한다 (11차시와 같음)
+
+  noInterrupts();
+  // 아두이노 코어가 Timer1 을 analogWrite 용으로 미리 설정해 두었으므로
+  // = 로 통째로 덮어쓴다 (| 로 더하면 원래 비트가 남는다)
+  TCCR1A = 0;
+  TCCR1B = 0;
+  TCNT1 = 0;
+
+  ICR1 = 39999;                // TOP : 20ms 주기
+  servo_write(GATE_CLOSE_DEG); // 출력 켜기 전에 첫 펄스 폭부터 정해 둔다
+
+  // 모드 14 (Fast PWM, TOP = ICR1) : WGM13 WGM12 WGM11 = 1 1 1, WGM10 = 0
+  // COM1A1 = 1 : 0 에서 HIGH, OCR1A 와 같아지면 LOW (비반전 출력)
+  TCCR1A = (1 << COM1A1) | (1 << WGM11);
+  TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11); // CS11 = 분주 8, 여기서 타이머 시작
+  interrupts();
+
+  gate_is_open = false;
+}
+
+// 차단기 함수 : 게임 코드에서는 각도 대신 이 함수들을 부른다
+void gate_open() {
+  servo_write(GATE_OPEN_DEG);
+  gate_is_open = true;
+}
+
+void gate_close() {
+  servo_write(GATE_CLOSE_DEG);
+  gate_is_open = false;
 }
 
 void setup() {
   Serial.begin(9600);
   sw_begin();
   light_begin();
+  servo_begin();
 
   // 켜자마자 다이얼 위치의 채널로 시작 (처음엔 히스테리시스 없이 바로 계산)
   radio_ch = read_pot() / CH_WIDTH + 1;
@@ -256,4 +338,19 @@ void loop() {
   }
 
   light_update();
+
+  // ── [테스트] SW1 을 누를 때마다 차단기 열림/닫힘 ── (FSM 만들면 지울 것)
+  if (sw_event & 0x01) {
+    noInterrupts();
+    sw_event = sw_event & ~0x01; // SW1 깃발만 내린다 (ISR 과 같이 쓰는 변수라 인터럽트 끄고)
+    interrupts();
+
+    if (gate_is_open) {
+      gate_close();
+      Serial.println("gate close");
+    } else {
+      gate_open();
+      Serial.println("gate open");
+    }
+  }
 }
