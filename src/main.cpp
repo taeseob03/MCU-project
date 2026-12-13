@@ -13,6 +13,7 @@
     searchlight  릴레이 탐조등
     cds          조도센서 경례 / 야간모드
     heat         DHT22 온열지수
+    tick         20ms 게임 틱 (Timer1 오버플로 인터럽트)
     main         setup, loop
 */
 #include <Arduino.h>
@@ -28,6 +29,7 @@
 #include "searchlight.h"
 #include "cds.h"
 #include "heat.h"
+#include "tick.h"
 
 void setup() {
   Serial.begin(9600);
@@ -35,6 +37,7 @@ void setup() {
   sw_begin();
   light_begin();
   servo_begin();
+  tick_begin(); // 서보가 Timer1 을 설정한 뒤에 오버플로 인터럽트를 켠다
   buzzer_begin();
   motor_begin();
   relay_begin();
@@ -44,6 +47,15 @@ void setup() {
 }
 
 void loop() {
+  // ── [테스트] 게임 틱 : 250틱(= 5초) 마다 출력 ── (FSM 만들면 지울 것)
+  static unsigned int tick_total = 0;
+  tick_total = tick_total + tick_take();
+  if (tick_total >= 250) {
+    tick_total = tick_total - 250;
+    Serial.print("[tick] 5s  millis = ");
+    Serial.println(millis());
+  }
+
   if (pot_update()) {
     Serial.print("[테스트] ch "); // 채널이 바뀐 순간 확인용
     Serial.println(radio_ch);
