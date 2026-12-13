@@ -14,6 +14,7 @@
 //   경계에서 왔다 갔다 하지 않게 내려갈 때는 0.5도 더 내려가야 한다 (히스테리시스)
 #include "heat.h"
 #include "buzzer.h"
+#include "uart.h"
 #include <DHT.h>
 
 const int DHT_PIN = 4;                       // D4 (PD4)
@@ -90,6 +91,7 @@ bool dht_update() {
 
   if (update_heat_level(heat_index)) {
     sound_heat(); // 단계 바뀜 알림
+    EVT("EVT,HEAT,%d", heat_level);
   }
   return true;
 }

@@ -14,6 +14,7 @@
 // 탐조등 빛이 조도센서에 닿으면 켜졌다 꺼졌다를 반복하므로 센서는 탐조등 반대쪽에 둔다.
 #include "cds.h"
 #include "searchlight.h"
+#include "uart.h"
 
 const int CDS_PIN = A2;                   // PC2 - ADC2
 const int DARK_LEVEL = 350;               // 이보다 작아지면 어두움
@@ -86,13 +87,13 @@ void cds_update() {
   if (!night_mode && is_dark && now - dark_since >= NIGHT_ON_MS) {
     night_mode = true;
     searchlight_set(true);
-    Serial.println(F("[cds] night ON"));
+    EVT("EVT,NIGHT,1");
   }
 
   // ③ 야간모드에서 오래 밝으면 해제
   if (night_mode && !is_dark && now - light_since >= NIGHT_OFF_MS) {
     night_mode = false;
     searchlight_set(false);
-    Serial.println(F("[cds] night OFF"));
+    EVT("EVT,NIGHT,0");
   }
 }

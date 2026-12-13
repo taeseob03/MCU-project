@@ -44,4 +44,4 @@ void game_update(byte ticks, byte sw, bool salute);
 
 // PC 명령용 (UART 에서 부른다)
 void game_spawn_next(byte type, byte stars); // 다음 차량 지정 (SPAWN)
-void game_visit(int id, bool ok);            // 방문 차량 승인 / 거부 (VISIT)
+bool game_visit(int id, bool ok);            // 방문 차량 승인 / 거부 (VISIT). 대상이 없으면 false

@@ -15,6 +15,7 @@
     heat         DHT22 온열지수
     tick         20ms 게임 틱 (Timer1 오버플로 인터럽트)
     game         게임 흐름 (FSM)
+    uart         PC 통신 프로토콜 ($명령*체크섬, $STAT, $EVT)
     main         setup, loop
 
   ISR 과 loop 의 관계
@@ -36,9 +37,10 @@
 #include "heat.h"
 #include "tick.h"
 #include "game.h"
+#include "uart.h"
 
 void setup() {
-  Serial.begin(9600);
+  uart_begin(); // Serial.begin(9600) : 8N1
   heat_begin();
   sw_begin();
   light_begin();
@@ -55,10 +57,9 @@ void setup() {
 
 void loop() {
   // ── 입력 ─────────────────────────────────────────
-  if (pot_update()) { // 무전 채널이 바뀜
-    Serial.print(F("[ch] "));
-    Serial.println(radio_ch);
-  }
+  uart_update(); // PC 명령 받기, 0.5초마다 $STAT 보내기 (채널은 $STAT 에 들어 있다)
+
+  pot_update();  // 무전 채널 다이얼
   sound_static_update(pot_turning()); // 다이얼을 돌리는 동안 "지지직"
 
   sonar_update(); // 초음파 거리 (60ms 마다)
