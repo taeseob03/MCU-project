@@ -18,3 +18,7 @@ desktop.ini
 # ---- 기타 ----
 *.swp
 *.bak
+
+# PC 상황실 프로그램
+pc/logs/
+__pycache__/
