@@ -14,7 +14,12 @@
     cds          조도센서 경례 / 야간모드
     heat         DHT22 온열지수
     tick         20ms 게임 틱 (Timer1 오버플로 인터럽트)
+    game         게임 흐름 (FSM)
     main         setup, loop
+
+  ISR 과 loop 의 관계
+    ISR 은 깃발과 개수만 남긴다 (스위치 sw_event, 게임 틱 tick_count, 부저 핀 토글)
+    loop 는 각 부품의 xxx_update() 를 돌리고, 깃발을 꺼내 game_update() 에 넘긴다
 */
 #include <Arduino.h>
 
@@ -30,6 +35,7 @@
 #include "cds.h"
 #include "heat.h"
 #include "tick.h"
+#include "game.h"
 
 void setup() {
   Serial.begin(9600);
@@ -44,102 +50,28 @@ void setup() {
   cds_begin();
   hp_begin();
   pot_begin();
+  game_begin();
 }
 
 void loop() {
-  // ── [테스트] 게임 틱 : 250틱(= 5초) 마다 출력 ── (FSM 만들면 지울 것)
-  static unsigned int tick_total = 0;
-  tick_total = tick_total + tick_take();
-  if (tick_total >= 250) {
-    tick_total = tick_total - 250;
-    Serial.print("[tick] 5s  millis = ");
-    Serial.println(millis());
-  }
-
-  if (pot_update()) {
-    Serial.print("[테스트] ch "); // 채널이 바뀐 순간 확인용
+  // ── 입력 ─────────────────────────────────────────
+  if (pot_update()) { // 무전 채널이 바뀜
+    Serial.print(F("[ch] "));
     Serial.println(radio_ch);
-    // 나중에 : PC 에 현재 채널 알림
   }
   sound_static_update(pot_turning()); // 다이얼을 돌리는 동안 "지지직"
 
-  light_update();
-  buzzer_update();
+  sonar_update(); // 초음파 거리 (60ms 마다)
+  cds_update();   // 조도센서 -> 경례, 야간모드 -> 탐조등 요청
+  dht_update();   // 온습도 (2초마다) -> 열지수 단계
 
-  // 초음파 거리 갱신 -> 윈치가 그 거리를 보고 멈춘다
-  bool new_dist = sonar_update();
-  winch_update();
+  // ── 게임 ─────────────────────────────────────────
+  game_update(tick_take(), sw_take(), salute_take());
 
+  // ── 출력 ─────────────────────────────────────────
+  winch_update();       // 윈치 (정지선 · 출발점에서 자동 정지)
+  light_update();       // 신호등 점멸
+  buzzer_update();      // 효과음 진행
   hp_update();          // HP 깎인 칸 깜박임
-  cds_update();         // 조도센서 -> 경례, 야간모드 -> 탐조등 요청
-  searchlight_update(); // 탐조등 요청을 릴레이로 (최소 유지 3초)
-
-  // ── [테스트] 조도센서 값 (0.5초마다) ── (FSM 만들면 지울 것)
-  static unsigned long cds_print_ms = 0;
-  if (millis() - cds_print_ms >= 500) {
-    cds_print_ms = millis();
-    Serial.print("CDS : ");
-    Serial.print(cds_value);
-    Serial.print(is_dark ? "  dark" : "  light");
-    Serial.println(night_mode ? "  NIGHT" : "  DAY");
-  }
-  if (salute_take()) {
-    Serial.println("salute!"); // 게임에서는 장성 차량 앞에서 경례 판정
-  }
-
-  // ── [테스트] SW1 차단기, SW2 윈치 끌어오기, SW3 윈치 되돌리기, SW4 총성 + 윈치 브레이크 ──
-  //    (FSM 만들면 지울 것)
-  byte ev = sw_take();
-
-  if (ev & SW1_BIT) {
-    if (gate_is_open) {
-      gate_close();
-      Serial.println("gate close");
-    } else {
-      gate_open();
-      Serial.println("gate open");
-    }
-  }
-  if (ev & SW2_BIT) {
-    winch_approach(WINCH_SPEED);
-    Serial.println("winch approach");
-  }
-  if (ev & SW3_BIT) {
-    winch_return(WINCH_SPEED);
-    Serial.println("winch return");
-  }
-  if (ev & SW4_BIT) {
-    sound_shot(3); // 3발
-    light_fire_flash();
-    winch_brake(); // 사격 -> 차량 즉시 정지
-    Serial.println("shot x3 + brake");
-
-    // [테스트] HP 1칸 깎기, 0 이 되면 다시 채우기
-    if (hp_damage(1)) {
-      Serial.println("HP 0 -> reset");
-      hp_reset();
-    } else {
-      Serial.print("HP : ");
-      Serial.println(hp);
-    }
-  }
-
-  // ── [테스트] 온습도 + 열지수 출력 (2초마다) ── (FSM 만들면 지울 것)
-  if (dht_update()) {
-    Serial.print("Temp : ");
-    Serial.print(air_temp, 1);
-    Serial.print(" C  Humi : ");
-    Serial.print(air_humi, 1);
-    Serial.print(" %  HeatIndex : ");
-    Serial.print(heat_index, 1);
-    Serial.print(" C  Level : ");
-    Serial.println(heat_level);
-  }
-
-  // ── [테스트] 초음파 거리 출력 ── (FSM 만들면 지울 것)
-  if (new_dist) {
-    Serial.print("Distance : ");
-    Serial.print(car_distance, 1);
-    Serial.println(" cm");
-  }
+  searchlight_update(); // 탐조등 (최소 유지 3초)
 }

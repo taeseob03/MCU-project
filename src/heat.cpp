@@ -79,7 +79,7 @@ bool dht_update() {
     t = dht.readTemperature(); // 온도 (섭씨)
     // 읽기에 실패하면 NAN (숫자가 아님) 이 돌아온다 -> 이전 값 유지 (8차시)
     if (isnan(h) || isnan(t)) {
-      Serial.println("[dht] read fail");
+      Serial.println(F("[dht] read fail"));
       return false;
     }
   }

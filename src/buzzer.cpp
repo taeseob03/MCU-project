@@ -132,6 +132,10 @@ const Note SND_SIREN[] = {
 const Note SND_SNORE[] = {{150, 600, 0}, {0, 300, 0}, {200, 300, 0}, {0, 800, 0}};
 // 온열 단계가 바뀔 때 알림음 : "삐 삐 삐"
 const Note SND_HEAT[] = {{900, 150, 0}, {0, 100, 0}, {900, 150, 0}, {0, 100, 0}, {900, 150, 0}};
+// 수하 경고음 : 높은 음 두 번 "삐익 삐익"
+const Note SND_WARN[] = {{1500, 150, 0}, {0, 60, 0}, {1500, 150, 0}};
+// 틀린 채널 혼선음 : 꽉 찬 잡음 -> 듬성한 잡음 "지지직"
+const Note SND_JAM[] = {{6000, 250, 1}, {4000, 200, 2}, {6000, 150, 1}};
 
 // 배열 칸 수 (전체 바이트 / 한 칸 바이트)
 #define SND_LEN(x) (sizeof(x) / sizeof(x[0]))
@@ -167,6 +171,8 @@ void sound_radio() { sound_start(SND_RADIO, SND_LEN(SND_RADIO), false); }
 void sound_siren() { sound_start(SND_SIREN, SND_LEN(SND_SIREN), true); }
 void sound_snore() { sound_start(SND_SNORE, SND_LEN(SND_SNORE), true); }
 void sound_heat() { sound_start(SND_HEAT, SND_LEN(SND_HEAT), false); }
+void sound_warn() { sound_start(SND_WARN, SND_LEN(SND_WARN), false); }
+void sound_jam() { sound_start(SND_JAM, SND_LEN(SND_JAM), false); }
 
 // 총성 n 발 (예 : 경고사격 1발, 조준사격 3발)
 void sound_shot(byte n) {

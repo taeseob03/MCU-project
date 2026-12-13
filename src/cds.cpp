@@ -77,7 +77,7 @@ void cds_update() {
     // 짧게 가렸다 뗐으면 경례. 야간에는 경례 생략 (정리 문서 3-6)
     if (!night_mode && now - dark_since < SALUTE_MAX_MS) {
       salute_event = true;
-      Serial.println("[cds] salute");
+      Serial.println(F("[cds] salute"));
     }
   }
 
@@ -86,13 +86,13 @@ void cds_update() {
   if (!night_mode && is_dark && now - dark_since >= NIGHT_ON_MS) {
     night_mode = true;
     searchlight_set(true);
-    Serial.println("[cds] night ON");
+    Serial.println(F("[cds] night ON"));
   }
 
   // ③ 야간모드에서 오래 밝으면 해제
   if (night_mode && !is_dark && now - light_since >= NIGHT_OFF_MS) {
     night_mode = false;
     searchlight_set(false);
-    Serial.println("[cds] night OFF");
+    Serial.println(F("[cds] night OFF"));
   }
 }

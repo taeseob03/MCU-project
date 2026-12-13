@@ -114,7 +114,7 @@ void winch_update() {
   if (millis() - winch_ms > WINCH_TIMEOUT_MS) {
     motor_stop();
     winch_state = WINCH_IDLE;
-    Serial.println("[winch] timeout");
+    Serial.println(F("[winch] timeout"));
     return;
   }
 
@@ -124,10 +124,10 @@ void winch_update() {
   }
   if (winch_state == WINCH_APPROACH && car_distance <= WINCH_STOP_CM) {
     winch_brake(); // 정지선 도착 -> 바로 멈춤
-    Serial.println("[winch] arrived");
+    Serial.println(F("[winch] arrived"));
   } else if (winch_state == WINCH_RETURN && car_distance >= WINCH_HOME_CM) {
     motor_stop();
     winch_state = WINCH_IDLE;
-    Serial.println("[winch] home");
+    Serial.println(F("[winch] home"));
   }
 }

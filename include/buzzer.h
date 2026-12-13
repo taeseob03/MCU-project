@@ -11,6 +11,8 @@ void sound_shot(byte n); // 총성 n 발
 void sound_siren();      // 사이렌 (반복)
 void sound_snore();      // 코골이 (반복)
 void sound_heat();       // 온열 단계 알림 "삐 삐 삐"
+void sound_warn();       // 수하 경고음 "삐익 삐익"
+void sound_jam();        // 틀린 채널 혼선음 "지지직"
 void sound_off();        // 끄기
 bool sound_busy();       // 지금 효과음이 나고 있는가
 
