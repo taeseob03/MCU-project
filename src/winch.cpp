@@ -59,13 +59,16 @@ void motor_begin() {
   TCCR0A = TCCR0A | (1 << COM0B1); // OC0B(D5) 로 PWM 출력 켜기. 모드, 분주는 그대로
 }
 
-// ── 윈치 : 초음파 거리를 보고 차량을 끌어오고 / 되돌린다 ──
+// ── 윈치 : 차량을 끌어오고 / 되돌린다 ─────────────────
 // 줄을 고리로 걸어서 정회전 = 차가 위병소로, 역회전 = 차가 출발점으로.
 // 실제 방향이 반대면 전원을 끄고 모터 선 2 개를 맞바꾼다 (11차시와 같음).
 //
-// 멈추는 기준은 시간이 아니라 초음파 거리 -> 줄이 조금 미끄러져도 정지선에서 멈춘다.
-// 되돌아갈 때는 출발점 = 정지선 + WINCH_BACK_CM (8 + 30 = 38cm) 까지 간다.
-//   차가 수하 · 조준사격으로 중간에 섰어도 출발점은 늘 같은 자리 -> 다음 차도 30cm 를 온다.
+// 끌어올 때 : 초음파 거리로 멈춘다 -> 줄이 조금 미끄러져도 정지선(8cm)에서 선다.
+// 되돌릴 때 : 시간으로 멈춘다 -> 앞으로 돈 만큼만 거꾸로 돈다.
+//   차가 멀어지면 초음파가 차를 놓치고 뒷벽을 재기도 해서 거리로는 정확히 못 멈춘다.
+//   winch_travel = 출발점에서 얼마나 왔는지 (보통 속도 WINCH_SPEED 로 돈 ms 로 환산)
+//     정회전 동안 + (돈 시간 x 속도 / 보통 속도),  역회전 동안 같은 식으로 -
+//     -> 수하 · 조준사격으로 중간에 서도, 돌진형(70%)으로 빨리 와도 온 만큼만 돌아간다
 // 방향을 바꿀 때는 먼저 멈추고 잠깐 쉰 뒤 바꾼다 (11차시 주의사항 : 정회전 -> 정지 -> 역회전)
 const unsigned long WINCH_PAUSE_MS = 300;     // 방향 바꾸기 전 쉬는 시간
 const unsigned long WINCH_TIMEOUT_MS = 15000; // 이 시간 안에 못 가면 멈춘다 (줄 걸림, 모터 막힘 보호)
@@ -74,10 +77,28 @@ byte winch_state = WINCH_IDLE;
 byte winch_next = WINCH_IDLE; // WAIT 가 끝나면 시작할 동작
 int winch_speed = 100;        // 속도 (%)
 unsigned long winch_ms = 0;   // 지금 상태를 시작한 시각
-const float WINCH_HOME_AT = WINCH_STOP_CM + WINCH_BACK_CM; // 출발점 거리 (cm)
+long winch_travel = 0;        // 출발점에서 온 정도 (보통 속도로 돈 ms). 켤 때 차는 출발점에 있다고 본다
+
+// 지금 동작으로 움직인 양 (보통 속도 ms 로 환산)
+long winch_moved() {
+  return (long)(millis() - winch_ms) * winch_speed / WINCH_SPEED;
+}
+
+// 움직이던 중에 멈출 때 : 움직인 양을 winch_travel 에 반영
+void winch_account() {
+  if (winch_state == WINCH_APPROACH) {
+    winch_travel = winch_travel + winch_moved();
+  } else if (winch_state == WINCH_RETURN) {
+    winch_travel = winch_travel - winch_moved();
+    if (winch_travel < 0) {
+      winch_travel = 0;
+    }
+  }
+}
 
 // 명령 : 위병소로 끌어오기 / 출발점으로 되돌리기. 일단 멈추고 WINCH_PAUSE_MS 뒤에 출발
 void winch_start(byte dir, int percent) {
+  winch_account();
   motor_stop();
   winch_next = dir;
   winch_speed = percent;
@@ -87,10 +108,16 @@ void winch_start(byte dir, int percent) {
 void winch_approach(int percent) { winch_start(WINCH_APPROACH, percent); }
 void winch_return(int percent) { winch_start(WINCH_RETURN, percent); }
 
-// 명령 : 즉시 정지 (수상 차량 보고 성공 등)
+// 명령 : 즉시 정지 (정지선 도착, 수하 정지, 조준사격, 근무 종료)
 void winch_brake() {
+  winch_account();
   motor_brake();
   winch_state = WINCH_IDLE;
+}
+
+// 출발점에서 떨어져 있는가 (근무를 다시 시작할 때 먼저 되돌릴지 판단)
+bool winch_away() {
+  return winch_travel > 0;
 }
 
 // loop 에서 계속 부른다
@@ -115,22 +142,23 @@ void winch_update() {
 
   // 너무 오래 돌면 멈춘다
   if (millis() - winch_ms > WINCH_TIMEOUT_MS) {
-    motor_stop();
-    winch_state = WINCH_IDLE;
+    winch_brake();
     Serial.println(F("[winch] timeout"));
     return;
   }
 
-  // car_distance : 초음파 최근 3개 중앙값. -1 (못 잼) 이면 판단하지 않는다
-  if (car_distance < 0) {
+  // 되돌리기 : 온 만큼 거꾸로 돌았으면 멈춘다 (브레이크로 바로 세워 덜 미끄러지게)
+  if (winch_state == WINCH_RETURN) {
+    if (winch_moved() >= winch_travel) {
+      winch_brake(); // winch_account 가 winch_travel 을 0 으로
+      Serial.println(F("[winch] home"));
+    }
     return;
   }
-  if (winch_state == WINCH_APPROACH && car_distance <= WINCH_STOP_CM) {
-    winch_brake(); // 정지선 도착 -> 바로 멈춤
+
+  // 끌어오기 : car_distance (초음파 최근 3개 중앙값) 가 정지선 이하면 멈춘다. -1 (못 잼) 이면 판단하지 않는다
+  if (car_distance >= 0 && car_distance <= WINCH_STOP_CM) {
+    winch_brake();
     Serial.println(F("[winch] arrived"));
-  } else if (winch_state == WINCH_RETURN && car_distance >= WINCH_HOME_AT) {
-    motor_stop();
-    winch_state = WINCH_IDLE;
-    Serial.println(F("[winch] home"));
   }
 }
