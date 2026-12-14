@@ -128,8 +128,10 @@ const Note SND_SIREN[] = {
     {650, 60, 0}, {675, 60, 0}, {700, 60, 0}, {675, 60, 0}, {650, 60, 0}, {625, 60, 0},
     {600, 60, 0}, {575, 60, 0}, {550, 60, 0}, {525, 60, 0}, {500, 60, 0}, {475, 60, 0},
     {450, 60, 0}, {425, 60, 0}, {400, 60, 0}, {375, 60, 0}};
-// 코골이 반복
-const Note SND_SNORE[] = {{150, 600, 0}, {0, 300, 0}, {200, 300, 0}, {0, 800, 0}};
+// 선임 뒤척임 "음..." : 낮은 음이 조금 내려간다
+const Note SND_MUMBLE[] = {{180, 300, 0}, {160, 400, 0}};
+// 선임 기상 : 올라가는 세 음 "빠바밤"
+const Note SND_WAKE[] = {{500, 120, 0}, {0, 40, 0}, {700, 120, 0}, {0, 40, 0}, {1000, 250, 0}};
 // 온열 단계가 바뀔 때 알림음 : "삐 삐 삐"
 const Note SND_HEAT[] = {{900, 150, 0}, {0, 100, 0}, {900, 150, 0}, {0, 100, 0}, {900, 150, 0}};
 // 수하 경고음 : 높은 음 두 번 "삐익 삐익"
@@ -143,7 +145,7 @@ const Note SND_JAM[] = {{6000, 250, 1}, {4000, 200, 2}, {6000, 150, 1}};
 const Note* snd_seq = 0;       // 지금 재생 중인 효과음 (0 = 없음)
 byte snd_len = 0;              // 효과음 칸 수
 byte snd_idx = 0;              // 지금 몇 번째 칸
-bool snd_loop = false;         // 끝나면 처음부터 다시 (사이렌, 코골이)
+bool snd_loop = false;         // 끝나면 처음부터 다시 (사이렌, 무전 잡음)
 byte snd_repeat = 0;           // 끝난 뒤 몇 번 더 반복할지 (총성 여러 발)
 unsigned long snd_step_ms = 0; // 지금 칸을 시작한 시각
 
@@ -169,7 +171,8 @@ void sound_start(const Note* seq, byte len, bool loop) {
 
 void sound_radio() { sound_start(SND_RADIO, SND_LEN(SND_RADIO), false); }
 void sound_siren() { sound_start(SND_SIREN, SND_LEN(SND_SIREN), true); }
-void sound_snore() { sound_start(SND_SNORE, SND_LEN(SND_SNORE), true); }
+void sound_mumble() { sound_start(SND_MUMBLE, SND_LEN(SND_MUMBLE), false); }
+void sound_wake() { sound_start(SND_WAKE, SND_LEN(SND_WAKE), false); }
 void sound_heat() { sound_start(SND_HEAT, SND_LEN(SND_HEAT), false); }
 void sound_warn() { sound_start(SND_WARN, SND_LEN(SND_WARN), false); }
 void sound_jam() { sound_start(SND_JAM, SND_LEN(SND_JAM), false); }
@@ -183,7 +186,7 @@ void sound_shot(byte n) {
   snd_repeat = n - 1; // 첫 발은 지금 나가므로 남은 발 수
 }
 
-// 효과음 끄기 (반복 중인 사이렌, 코골이를 멈출 때)
+// 효과음 끄기 (반복 중인 사이렌을 멈출 때 등)
 void sound_off() {
   snd_seq = 0;
   buzzer_stop();
@@ -193,7 +196,7 @@ bool sound_busy() {
   return snd_seq != 0;
 }
 
-bool sound_looping() { // 반복 소리(사이렌, 코골이)가 나고 있는가
+bool sound_looping() { // 반복 소리(사이렌, 무전 잡음)가 나고 있는가
   return snd_seq != 0 && snd_loop;
 }
 

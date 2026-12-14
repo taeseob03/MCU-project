@@ -12,6 +12,7 @@
     hp           NeoPixel HP
     searchlight  릴레이 탐조등
     cds          조도센서 야간모드
+    senior       선임 수면 (다이얼 흔들어 깨우기)
     heat         DHT22 온열지수
     tick         20ms 게임 틱 (Timer1 오버플로 인터럽트)
     game         게임 흐름 (FSM)
@@ -38,6 +39,7 @@
 #include "tick.h"
 #include "game.h"
 #include "uart.h"
+#include "senior.h"
 
 void setup() {
   uart_begin(); // Serial.begin(9600) : 8N1
@@ -60,7 +62,8 @@ void loop() {
   uart_update(); // PC 명령 받기, 0.5초마다 $STAT 보내기 (채널은 $STAT 에 들어 있다)
 
   pot_update();  // 무전 채널 다이얼
-  sound_static_update(pot_turning()); // 다이얼을 돌리는 동안 "지지직"
+  senior_update(); // 선임이 자는 동안 : 다이얼 흔들기 감지
+  sound_static_update(pot_turning() && !senior_asleep); // 다이얼을 돌리는 동안 "지지직" (선임 깨울 때는 빼고)
 
   sonar_update(); // 초음파 거리 (60ms 마다)
   cds_update();   // 조도센서 -> 야간모드 -> 탐조등
