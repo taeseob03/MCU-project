@@ -64,6 +64,8 @@ void motor_begin() {
 // 실제 방향이 반대면 전원을 끄고 모터 선 2 개를 맞바꾼다 (11차시와 같음).
 //
 // 멈추는 기준은 시간이 아니라 초음파 거리 -> 줄이 조금 미끄러져도 정지선에서 멈춘다.
+// 되돌아갈 때는 출발점 = 정지선 + WINCH_BACK_CM (8 + 30 = 38cm) 까지 간다.
+//   차가 수하 · 조준사격으로 중간에 섰어도 출발점은 늘 같은 자리 -> 다음 차도 30cm 를 온다.
 // 방향을 바꿀 때는 먼저 멈추고 잠깐 쉰 뒤 바꾼다 (11차시 주의사항 : 정회전 -> 정지 -> 역회전)
 const unsigned long WINCH_PAUSE_MS = 300;     // 방향 바꾸기 전 쉬는 시간
 const unsigned long WINCH_TIMEOUT_MS = 15000; // 이 시간 안에 못 가면 멈춘다 (줄 걸림, 모터 막힘 보호)
@@ -72,6 +74,7 @@ byte winch_state = WINCH_IDLE;
 byte winch_next = WINCH_IDLE; // WAIT 가 끝나면 시작할 동작
 int winch_speed = 100;        // 속도 (%)
 unsigned long winch_ms = 0;   // 지금 상태를 시작한 시각
+const float WINCH_HOME_AT = WINCH_STOP_CM + WINCH_BACK_CM; // 출발점 거리 (cm)
 
 // 명령 : 위병소로 끌어오기 / 출발점으로 되돌리기. 일단 멈추고 WINCH_PAUSE_MS 뒤에 출발
 void winch_start(byte dir, int percent) {
@@ -125,7 +128,7 @@ void winch_update() {
   if (winch_state == WINCH_APPROACH && car_distance <= WINCH_STOP_CM) {
     winch_brake(); // 정지선 도착 -> 바로 멈춤
     Serial.println(F("[winch] arrived"));
-  } else if (winch_state == WINCH_RETURN && car_distance >= WINCH_HOME_CM) {
+  } else if (winch_state == WINCH_RETURN && car_distance >= WINCH_HOME_AT) {
     motor_stop();
     winch_state = WINCH_IDLE;
     Serial.println(F("[winch] home"));
