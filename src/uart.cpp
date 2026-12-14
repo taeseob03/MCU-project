@@ -11,7 +11,7 @@
 // PC -> UNO 명령 (응답 $OK,<명령> 또는 $ERR,<코드>,<명령>)
 //   PING  CHTBL  GEN  START  STOP  SPAWN  VISIT  RESUME  SIM  LIGHT  GET
 // UNO -> PC
-//   $STAT,<상태>,<거리>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>   0.5초마다
+//   $STAT,<상태>,<거리>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>,<신호등>,<다이얼>   0.5초마다
 //   $EVT,...   게임 이벤트 (game.cpp, cds.cpp, heat.cpp 에서 EVT() 로 보낸다)
 //
 // 오류 코드 : 1 CHECKSUM, 2 UNKNOWN, 3 ARGS, 4 STATE, 5 OVERFLOW
@@ -27,6 +27,7 @@
 #include "hp.h"
 #include "heat.h"
 #include "searchlight.h"
+#include "traffic_light.h"
 
 const unsigned long STAT_INTERVAL_MS = 500; // 상태 보내는 간격
 const byte RX_MAX = 64;                     // 패킷 최대 길이
@@ -95,14 +96,16 @@ const char* state_name() {
   }
 }
 
-// $STAT,<상태>,<거리cm>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>
+// $STAT,<상태>,<거리cm>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>,<신호등>,<다이얼>
+//   신호등 : light_mode (0 끔, 1 빨강, 2 노랑, 3 초록, 4 빨강 빠른 점멸, 5 전체 점멸)
+//   다이얼 : 가변저항 ADC 값 0 ~ 1023 (PC 가 무전기 주파수 숫자로 바꿔 보여 준다)
 void send_stat() {
   char t[8], h[8], hi[8];
   fmt1(air_temp, t);
   fmt1(air_humi, h);
   fmt1(heat_index, hi);
-  uart_send_P(PSTR("STAT,%s,%d,%s,%s,%s,%d,%d,%d,%ld"), state_name(), (int)car_distance, t, h, hi,
-              heat_level, radio_ch, hp, score);
+  uart_send_P(PSTR("STAT,%s,%d,%s,%s,%s,%d,%d,%d,%ld,%d,%d"), state_name(), (int)car_distance, t, h, hi,
+              heat_level, radio_ch, hp, score, light_mode, pot_last);
 }
 
 // ── 숫자 필드 검사 ──────────────────────────────────
