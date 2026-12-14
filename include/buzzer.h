@@ -15,6 +15,7 @@ void sound_warn();       // 수하 경고음 "삐익 삐익"
 void sound_jam();        // 틀린 채널 혼선음 "지지직"
 void sound_off();        // 끄기
 bool sound_busy();       // 지금 효과음이 나고 있는가
+bool sound_looping();    // 반복 효과음(사이렌, 코골이)이 나고 있는가
 
 // 다이얼을 돌리는 동안 "치이이익", 멈추면 끄기 (다른 효과음이 있으면 끼어들지 않는다)
 void sound_static_update(bool turning);

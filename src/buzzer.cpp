@@ -193,6 +193,10 @@ bool sound_busy() {
   return snd_seq != 0;
 }
 
+bool sound_looping() { // 반복 소리(사이렌, 코골이)가 나고 있는가
+  return snd_seq != 0 && snd_loop;
+}
+
 // 다이얼을 돌리는 동안 "지지직" 계속, 멈추면 끄기
 //   다른 효과음(총성, 무전, 사이렌)이 나고 있으면 끼어들지 않는다
 void sound_static_update(bool turning) {
