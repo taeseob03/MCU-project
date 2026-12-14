@@ -9,9 +9,9 @@
 //   예) $PING*10
 //
 // PC -> UNO 명령 (응답 $OK,<명령> 또는 $ERR,<코드>,<명령>)
-//   PING  CHTBL  GEN  START  STOP  SPAWN  VISIT  RESUME  SIM  LIGHT  GET
+//   PING  CHTBL  GEN  START  STOP  SPAWN  VISIT  SLEEP  RESUME  SIM  LIGHT  GET
 // UNO -> PC
-//   $STAT,<상태>,<거리>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>,<신호등>,<다이얼>   0.5초마다
+//   $STAT,<상태>,<거리>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>,<신호등>,<다이얼>,<선임>   0.5초마다
 //   $EVT,...   게임 이벤트 (game.cpp, cds.cpp, heat.cpp 에서 EVT() 로 보낸다)
 //
 // 오류 코드 : 1 CHECKSUM, 2 UNKNOWN, 3 ARGS, 4 STATE, 5 OVERFLOW
@@ -28,6 +28,7 @@
 #include "heat.h"
 #include "searchlight.h"
 #include "traffic_light.h"
+#include "senior.h"
 
 const unsigned long STAT_INTERVAL_MS = 500; // 상태 보내는 간격
 const byte RX_MAX = 64;                     // 패킷 최대 길이
@@ -96,7 +97,8 @@ const char* state_name() {
   }
 }
 
-// $STAT,<상태>,<거리cm>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>,<신호등>,<다이얼>
+// $STAT,<상태>,<거리cm>,<온도>,<습도>,<열지수>,<단계>,<채널>,<HP>,<점수>,<신호등>,<다이얼>,<선임>
+//   선임 : 깨어 있으면 -1, 자고 있으면 깨우기 진행률 % (흔든 횟수 / 8, 0 ~ 87)
 //   신호등 : light_mode (0 끔, 1 빨강, 2 노랑, 3 초록, 4 빨강 빠른 점멸, 5 전체 점멸)
 //   다이얼 : 가변저항 ADC 값 0 ~ 1023 (PC 가 무전기 주파수 숫자로 바꿔 보여 준다)
 void send_stat() {
@@ -104,8 +106,8 @@ void send_stat() {
   fmt1(air_temp, t);
   fmt1(air_humi, h);
   fmt1(heat_index, hi);
-  uart_send_P(PSTR("STAT,%s,%d,%s,%s,%s,%d,%d,%d,%ld,%d,%d"), state_name(), (int)car_distance, t, h, hi,
-              heat_level, radio_ch, hp, score, light_mode, pot_last);
+  uart_send_P(PSTR("STAT,%s,%d,%s,%s,%s,%d,%d,%d,%ld,%d,%d,%d"), state_name(), (int)car_distance, t, h, hi,
+              heat_level, radio_ch, hp, score, light_mode, pot_last, senior_percent());
 }
 
 // ── 숫자 필드 검사 ──────────────────────────────────
@@ -173,10 +175,12 @@ void run_command(char** f, byte n) {
     gen_count = n - 1;
     send_ok(cmd);
 
-  } else if (strcmp(cmd, "START") == 0) {
+  } else if (strcmp(cmd, "START") == 0) { // $START  또는  $START,T (교관 모드 : 고른 차만)
+    bool manual = (n == 2 && strcmp(f[1], "T") == 0);
+    if (n > 2 || (n == 2 && !manual)) { send_err(3, cmd); return; }
     if (!chtbl_ok || (game_state != GS_STOP && game_state != GS_OVER)) { send_err(4, cmd); return; }
     send_ok(cmd);
-    game_start();
+    game_start(manual);
 
   } else if (strcmp(cmd, "STOP") == 0) {
     if (game_state == GS_STOP || game_state == GS_OVER) { send_err(4, cmd); return; }
@@ -194,7 +198,7 @@ void run_command(char** f, byte n) {
     else if (strcmp(k, "SC") == 0) { type = CAR_SC; }
     else if (strcmp(k, "SR") == 0) { type = CAR_SR; }
     else if (strcmp(k, "F") == 0) { type = CAR_F; }
-    if (type == CAR_NONE) { send_err(3, cmd); return; } // P(순찰)는 아직 없음
+    if (type == CAR_NONE) { send_err(3, cmd); return; }
     long stars = 0;
     if (n == 3 && !to_int(f[2], 1, 4, &stars)) { send_err(3, cmd); return; }
     game_spawn_next(type, stars);
@@ -204,6 +208,12 @@ void run_command(char** f, byte n) {
     long id, ok;
     if (n != 3 || !to_int(f[1], 1, 32000, &id) || !to_int(f[2], 0, 1, &ok)) { send_err(3, cmd); return; }
     if (!game_visit(id, ok == 1)) { send_err(4, cmd); return; } // 요청한 방문 차량이 없음
+    send_ok(cmd);
+
+  } else if (strcmp(cmd, "SLEEP") == 0) { // $SLEEP,<0/1>  선임 깨우기 / 재우기 (교관)
+    if (n != 2 || !to_int(f[1], 0, 1, &v)) { send_err(3, cmd); return; }
+    if (game_state == GS_STOP || game_state == GS_OVER) { send_err(4, cmd); return; }
+    if (v == 1) { senior_sleep(); } else { senior_wakeup(false); }
     send_ok(cmd);
 
   } else if (strcmp(cmd, "RESUME") == 0) {

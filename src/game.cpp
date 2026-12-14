@@ -9,7 +9,7 @@
 // 시간은 20ms 게임 틱(tick.cpp)으로 센다. 1초 = 50틱.
 // 판정마다 HP 를 깎고 (NeoPixel), PC 에 $EVT 패킷으로 알린다 (uart.cpp).
 //
-// 정지선에 선 뒤 처리를 끝내지 못하면 10초(온열 7초)마다 HP 1칸 감점 (지연)
+// 정지선에 선 뒤 처리를 끝내지 못하면 20초(온열 14초)마다 HP 1칸 감점 (지연)
 //
 // 차량별 정답 (정리 문서 3-1 을 게임용으로 정리)
 //   G  장성     : SW3 검문 1단계(빨강) -> SW1 개방 + 당직사령 채널 무전. 검문 없이 열면 HP 8칸 감점
@@ -32,13 +32,14 @@
 #include "cds.h"
 #include "heat.h"
 #include "uart.h"
+#include "senior.h"
 
 // ── 시간 (틱, 1초 = 50틱) ───────────────────────────
 const unsigned int SPAWN_DELAY_T = 200;    // 차량이 끝나고 다음 차량까지 4초
 // 정지선에서 차량 처리를 끝내지 못하면 이 간격마다 HP 1칸씩 깎는다 (지연, J_LATE)
 //   처리가 끝날 때까지 계속 -> HP 가 0 이 되면 근무 종료
-const unsigned int HOLD_PENALTY_T = 500;     // 10초
-const unsigned int HOLD_PENALTY_HOT_T = 350; // 온열 1단계 이상이면 7초 (정리 문서 3-9 : 더 서둘러야 한다)
+const unsigned int HOLD_PENALTY_T = 1000;    // 20초
+const unsigned int HOLD_PENALTY_HOT_T = 700; // 온열 1단계 이상이면 14초 (정리 문서 3-9 : 더 서둘러야 한다)
 const unsigned int VISIT_AUTO_T = 500;     // PC 가 10초 동안 답이 없으면 방문 차량 자동 승인
 const unsigned int RESULT_SHOW_T = 100;    // 판정 뒤 2초 보여 주고 차량 복귀
 const unsigned int OVER_RESTART_T = 150;   // 근무 종료 3초 뒤부터 SW1 로 다시 시작
@@ -49,8 +50,8 @@ const int SPEED_RUSH = 70;            // 돌진형 수상 차량은 빠르게
 // ── 판정 코드 (정리 문서 6장 판정 결과 코드) ─────────
 const byte J_OK = 0;
 const byte J_LATE = 1;       // 늦음
-const byte J_BLOCKGEN = 2;   // 장성 차단
-const byte J_NOREPORT = 3;   // 보고 누락
+const byte J_BLOCKGEN = 2;   // 장성 차단 (지금 규칙에서는 쓰지 않음, 번호 유지용)
+const byte J_NOREPORT = 3;   // 보고 누락 (지금 규칙에서는 쓰지 않음, 번호 유지용)
 const byte J_BADCH = 4;      // 틀린 채널
 const byte J_BREACH = 5;     // 수상 차량 통과 · 정지선 돌파
 const byte J_FAKE = 6;       // 사칭 차량 통과
@@ -60,12 +61,13 @@ const byte J_CHECKSKIP = 9;  // 검문 생략
 const byte J_FRIENDLY = 10;  // 장성 · 부대 차량 사격 (즉시 종료)
 const byte J_NEEDLESS = 11;  // 부대 차량(간부 출퇴근 포함)에 수하 · 검문 (바로 열어 줘야 함)
 const byte J_NOCHECKGEN = 12; // 장성 차량을 검문 1단계 없이 개방
+const byte J_SLEEP = 13;      // 선임이 자는 동안 차량을 들여보냄 (영창 : HP 전부)
 // (경례 누락 NOSALUTE 는 경례 기능을 빼면서 없앴다)
 
 const char* const J_NAME[] = {"OK",     "LATE",      "BLOCKGEN", "NOREPORT",  "BADCH",   "BREACH",
                               "FAKE",   "EARLYFIRE", "OVERKILL", "CHECKSKIP", "FRIENDLY", "NEEDLESS",
-                              "NOCHECKGEN"};
-const byte J_HP[] = {0, 1, 6, 2, 1, 6, 6, 4, 3, 3, HP_MAX, 1, 8}; // 깎을 HP 칸 수
+                              "NOCHECKGEN", "SLEEP"};
+const byte J_HP[] = {0, 1, 6, 2, 1, 6, 6, 4, 3, 3, HP_MAX, 1, 8, HP_MAX}; // 깎을 HP 칸 수
 
 const char* const CAR_NAME[] = {"-", "G", "U", "V", "S", "S", "F"}; // PC 에는 정지형/돌진형을 알려 주지 않는다
 const char* const DEPT_NAME[] = {"CMD", "MP", "MED", "DUTY"};
@@ -127,8 +129,9 @@ bool over_announced = false; // $EVT,OVER 를 보냈는가
 
 void enter_over() {
   winch_brake();
+  senior_reset(); // 선임 깨운 상태로
   if (sound_looping()) {
-    sound_off(); // 사이렌, 코골이는 바로 끈다
+    sound_off(); // 사이렌 같은 반복 소리는 바로 끈다
   }
   set_state(GS_OVER);
   over_announced = false;
@@ -279,6 +282,12 @@ void on_gate() {
   }
   ever_opened = true;
 
+  // 선임이 자는 동안 어떤 차든 들여보내면 영창 (HP 전부 -> 근무 종료)
+  if (senior_asleep) {
+    judge(J_SLEEP);
+    return;
+  }
+
   switch (car_type) {
   case CAR_G:
     if (check_step == 0) {
@@ -292,7 +301,7 @@ void on_gate() {
     break;
   case CAR_U:
     light_set(LIGHT_GREEN);
-    judge(J_OK); // 늦게 열었으면 10초마다 지연 감점을 이미 받았다
+    judge(J_OK); // 늦게 열었으면 20초마다 지연 감점을 이미 받았다
     end_car();
     break;
   case CAR_V:
@@ -526,7 +535,12 @@ void game_begin() {
   Serial.println(F("[game] ready : PC START or SW1"));
 }
 
-void game_start() {
+// manual = true : 교관 모드. 차량이 저절로 나오지 않고 PC 가 SPAWN 으로 고른 차만 나온다
+bool manual_mode = false;
+
+void game_start(bool manual) {
+  manual_mode = manual;
+  senior_reset();
   hp_reset();
   EVT("EVT,HP,%d", hp);
   score = 0;
@@ -535,9 +549,9 @@ void game_start() {
   gate_close();
   light_set(LIGHT_OFF);
   sound_off();
-  // 지난 근무가 끝날 때 차가 정지선 근처에 서 있었으면 먼저 출발점으로 되돌린 뒤 시작
+  // 지난 근무가 끝날 때 차가 출발점에 없었으면 먼저 되돌린 뒤 시작
   //   (GS_RETURN 은 윈치가 멈추면 GS_IDLE 로 넘어간다)
-  if (car_distance >= 0 && car_distance < WINCH_HOME_CM - 5) {
+  if (winch_away()) {
     winch_return(SPEED_NORMAL);
     set_state(GS_RETURN);
   } else {
@@ -561,11 +575,14 @@ void game_update(byte ticks, byte sw) {
   switch (game_state) {
   case GS_STOP:
     if (sw & SW1_BIT) {
-      game_start(); // PC 없이 시험할 때 SW1 로 시작
+      game_start(false); // PC 없이 시험할 때 SW1 로 시작
     }
     break;
 
   case GS_IDLE:
+    if (manual_mode && next_type == CAR_NONE) {
+      break; // 교관 모드 : 고른 차가 없으면 계속 대기
+    }
     if (state_t >= SPAWN_DELAY_T) {
       spawn();
     }
@@ -599,7 +616,7 @@ void game_update(byte ticks, byte sw) {
         visit_result(true);
       }
     }
-    // 처리를 끝내지 못하면 10초(온열 7초)마다 HP 1칸 감점. 상황실 답을 기다리는 동안은 세지 않는다
+    // 처리를 끝내지 못하면 20초(온열 14초)마다 HP 1칸 감점. 상황실 답을 기다리는 동안은 세지 않는다
     if (visit != 1) {
       hold_wait_t = hold_wait_t + ticks;
       unsigned int every = (heat_level >= 1) ? HOLD_PENALTY_HOT_T : HOLD_PENALTY_T;
@@ -625,6 +642,11 @@ void game_update(byte ticks, byte sw) {
   case GS_RETURN:
     if (winch_state == WINCH_IDLE) { // 출발점 도착 (또는 시간 초과)
       set_state(GS_IDLE);
+      // 야간에는 차량 사이에 선임이 무작위로 잠든다 (온열 주의 이상이면 더 자주 : 열대야)
+      //   교관 모드에서는 저절로 잠들지 않는다 ($SLEEP,1 버튼으로만)
+      if (night_mode && !manual_mode && random(100) < (heat_level >= 1 ? 50 : 30)) {
+        senior_sleep();
+      }
     }
     break;
 
@@ -639,7 +661,7 @@ void game_update(byte ticks, byte sw) {
       EVT("EVT,OVER,%ld", score);
     }
     if (state_t >= OVER_RESTART_T && (sw & SW1_BIT)) {
-      game_start(); // SW1 로 다시 시작
+      game_start(manual_mode); // SW1 로 다시 시작 (지난 근무와 같은 모드)
     }
     break;
   }

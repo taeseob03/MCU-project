@@ -37,7 +37,7 @@ extern byte gen_list[4]; // 오늘 방문 예정 장성의 별 수
 extern byte gen_count;
 
 void game_begin();
-void game_start();
+void game_start(bool manual); // manual = 교관 모드 (SPAWN 으로 고른 차만 나온다)
 void game_stop();
 // loop 에서 계속 부른다 : 지나간 틱 수, 스위치 깃발
 void game_update(byte ticks, byte sw);
