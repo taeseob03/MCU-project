@@ -9,12 +9,15 @@
 // 시간은 20ms 게임 틱(tick.cpp)으로 센다. 1초 = 50틱.
 // 판정마다 HP 를 깎고 (NeoPixel), PC 에 $EVT 패킷으로 알린다 (uart.cpp).
 //
+// 정지선에 선 뒤 처리를 끝내지 못하면 10초(온열 7초)마다 HP 1칸 감점 (지연)
+//
 // 차량별 정답 (정리 문서 3-1 을 게임용으로 정리)
-//   G  장성     : SW1 개방 + 경례(주간, 조도센서) + 당직사령 채널 무전
-//   U  부대     : SW1 개방 (8초 넘으면 늦음)
+//   G  장성     : SW3 검문 1단계(빨강) -> SW1 개방 + 당직사령 채널 무전. 검문 없이 열면 HP 8칸 감점
+//   U  부대     : SW1 개방. 수하 · 검문(SW3)하면 감점
 //   V  방문     : SW3 검문 2단계(빨강 -> 노랑) -> 상황실 무전 -> PC 승인(초록) -> SW1 개방
 //   SC 수상 정지형 : 검문 + 차단 유지 + 군사경찰 무전   (사격하면 과잉 대응, 열면 돌파)
 //   SR 수상 돌진형 : 접근 중 SW3 수하 3회 -> SW4 경고사격 -> SW4 조준사격(윈치 브레이크) -> 군사경찰 무전
+//   (돌진형이 아닌 차는 접근 중 SW3 수하에 응해 그 자리에서 멈춘다)
 //   F  장성 사칭 : 별이 있지만 오늘 명단에 없음 -> 차단 유지 (군사경찰 무전하면 바로 끝)
 //   장성 · 부대 차량에 사격하면 즉시 근무 종료
 #include "game.h"
@@ -32,9 +35,10 @@
 
 // ── 시간 (틱, 1초 = 50틱) ───────────────────────────
 const unsigned int SPAWN_DELAY_T = 200;    // 차량이 끝나고 다음 차량까지 4초
-const unsigned int HOLD_LIMIT_T = 750;     // 정지선에서 판단 제한시간 15초
-const unsigned int HOLD_LIMIT_HOT_T = 500; // 온열 1단계 이상이면 10초 (정리 문서 3-9)
-const unsigned int U_LATE_T = 400;         // 부대 차량 : 8초 넘게 안 열면 늦음
+// 정지선에서 차량 처리를 끝내지 못하면 이 간격마다 HP 1칸씩 깎는다 (지연, J_LATE)
+//   처리가 끝날 때까지 계속 -> HP 가 0 이 되면 근무 종료
+const unsigned int HOLD_PENALTY_T = 500;     // 10초
+const unsigned int HOLD_PENALTY_HOT_T = 350; // 온열 1단계 이상이면 7초 (정리 문서 3-9 : 더 서둘러야 한다)
 const unsigned int VISIT_AUTO_T = 500;     // PC 가 10초 동안 답이 없으면 방문 차량 자동 승인
 const unsigned int RESULT_SHOW_T = 100;    // 판정 뒤 2초 보여 주고 차량 복귀
 const unsigned int OVER_RESTART_T = 150;   // 근무 종료 3초 뒤부터 SW1 로 다시 시작
@@ -46,19 +50,22 @@ const int SPEED_RUSH = 70;            // 돌진형 수상 차량은 빠르게
 const byte J_OK = 0;
 const byte J_LATE = 1;       // 늦음
 const byte J_BLOCKGEN = 2;   // 장성 차단
-const byte J_NOSALUTE = 3;   // 경례 누락
-const byte J_NOREPORT = 4;   // 보고 누락
-const byte J_BADCH = 5;      // 틀린 채널
-const byte J_BREACH = 6;     // 수상 차량 통과 · 정지선 돌파
-const byte J_FAKE = 7;       // 사칭 차량 통과
-const byte J_EARLYFIRE = 8;  // 수하 3회 전 사격 (절차 위반)
-const byte J_OVERKILL = 9;   // 정지에 응한 차에 사격 (과잉 대응)
-const byte J_CHECKSKIP = 10; // 검문 생략
-const byte J_FRIENDLY = 11;  // 장성 · 부대 차량 사격 (즉시 종료)
+const byte J_NOREPORT = 3;   // 보고 누락
+const byte J_BADCH = 4;      // 틀린 채널
+const byte J_BREACH = 5;     // 수상 차량 통과 · 정지선 돌파
+const byte J_FAKE = 6;       // 사칭 차량 통과
+const byte J_EARLYFIRE = 7;  // 수하 3회 전 사격 (절차 위반)
+const byte J_OVERKILL = 8;   // 정지에 응한 차에 사격 (과잉 대응)
+const byte J_CHECKSKIP = 9;  // 검문 생략
+const byte J_FRIENDLY = 10;  // 장성 · 부대 차량 사격 (즉시 종료)
+const byte J_NEEDLESS = 11;  // 부대 차량(간부 출퇴근 포함)에 수하 · 검문 (바로 열어 줘야 함)
+const byte J_NOCHECKGEN = 12; // 장성 차량을 검문 1단계 없이 개방
+// (경례 누락 NOSALUTE 는 경례 기능을 빼면서 없앴다)
 
-const char* const J_NAME[] = {"OK",     "LATE", "BLOCKGEN",  "NOSALUTE", "NOREPORT",  "BADCH",
-                              "BREACH", "FAKE", "EARLYFIRE", "OVERKILL", "CHECKSKIP", "FRIENDLY"};
-const byte J_HP[] = {0, 1, 6, 2, 2, 1, 6, 6, 4, 3, 3, HP_MAX}; // 깎을 HP 칸 수
+const char* const J_NAME[] = {"OK",     "LATE",      "BLOCKGEN", "NOREPORT",  "BADCH",   "BREACH",
+                              "FAKE",   "EARLYFIRE", "OVERKILL", "CHECKSKIP", "FRIENDLY", "NEEDLESS",
+                              "NOCHECKGEN"};
+const byte J_HP[] = {0, 1, 6, 2, 1, 6, 6, 4, 3, 3, HP_MAX, 1, 8}; // 깎을 HP 칸 수
 
 const char* const CAR_NAME[] = {"-", "G", "U", "V", "S", "S", "F"}; // PC 에는 정지형/돌진형을 알려 주지 않는다
 const char* const DEPT_NAME[] = {"CMD", "MP", "MED", "DUTY"};
@@ -91,10 +98,11 @@ bool warned = false;      // 경고사격을 했는가
 bool fired_stop = false;  // 조준사격으로 차를 세웠는가
 byte check_step = 0;      // 검문 단계 : 0 없음, 1 정지(빨강), 2 시동 끄기·하차(노랑), 3 통과 허가(초록)
 bool ever_opened = false; // 이 차량에 차단기를 연 적이 있는가
-bool saluted = false;     // 경례를 했는가
 bool reported = false;    // 올바른 채널로 무전 보고를 했는가
+bool needless = false;    // 부대 차량에 수하 · 검문 감점을 이미 줬는가 (차량당 한 번)
 byte visit = 0;           // 방문 확인 : 0 요청 전, 1 요청함(대기), 2 승인, 3 거부
 unsigned int visit_wait_t = 0;
+unsigned int hold_wait_t = 0; // 정지선에서 처리 못 한 채 지난 틱 (지연 감점 간격 재기)
 
 // ── 작은 도우미 ─────────────────────────────────────
 void set_state(byte s) {
@@ -113,12 +121,17 @@ byte dept_of(byte ch) {
 }
 
 // 근무 종료
+//   총성처럼 끝이 있는 효과음은 끝까지 들려준 뒤 종료를 알린다 (아군 사격 -> "탕" -> 종료)
+//   상태는 바로 GS_OVER 로 바꿔 입력은 막고, $EVT,OVER 와 빨강 점멸은 소리가 끝나면 (game_update)
+bool over_announced = false; // $EVT,OVER 를 보냈는가
+
 void enter_over() {
   winch_brake();
-  sound_off();
-  light_set(LIGHT_RED_BLINK);
+  if (sound_looping()) {
+    sound_off(); // 사이렌, 코골이는 바로 끈다
+  }
   set_state(GS_OVER);
-  EVT("EVT,OVER,%ld", score);
+  over_announced = false;
 }
 
 // 판정 하나를 기록하고 HP 를 깎는다. HP 가 0 이 되면 근무 종료
@@ -220,10 +233,11 @@ void spawn() {
   fired_stop = false;
   check_step = 0;
   ever_opened = false;
-  saluted = false;
   reported = false;
+  needless = false;
   visit = 0;
   visit_wait_t = 0;
+  hold_wait_t = 0;
 
   EVT("EVT,CAR,%d,%s,%d", car_id, CAR_NAME[car_type], car_stars);
   // 시리얼 모니터로 시험할 때 정지형 / 돌진형 구분용 (PC 는 '$' 가 없는 줄을 무시)
@@ -235,9 +249,9 @@ void spawn() {
   set_state(GS_APPR);
 }
 
-// ── 장성 차량 : 개방 + 경례(주간) + 당직사령 보고가 모두 끝나면 바로 OK ──
+// ── 장성 차량 : 개방 + 당직사령 보고가 모두 끝나면 바로 OK ──
 void check_g_done() {
-  if (ever_opened && (saluted || night_mode) && reported) {
+  if (ever_opened && reported) {
     judge(J_OK);
     end_car();
   }
@@ -267,12 +281,18 @@ void on_gate() {
 
   switch (car_type) {
   case CAR_G:
+    if (check_step == 0) {
+      judge(J_NOCHECKGEN); // 검문 1단계 없이 열어 줌 -> 대폭 감점
+      if (game_state == GS_OVER) {
+        break;
+      }
+    }
     light_set(LIGHT_GREEN);
     check_g_done();
     break;
   case CAR_U:
     light_set(LIGHT_GREEN);
-    judge((game_state == GS_HOLD && state_t > U_LATE_T) ? J_LATE : J_OK);
+    judge(J_OK); // 늦게 열었으면 10초마다 지연 감점을 이미 받았다
     end_car();
     break;
   case CAR_V:
@@ -370,23 +390,42 @@ void on_radio() {
   }
 }
 
-// SW3 : 접근 중 돌진형에는 수하, 정지선에서는 검문 단계 진행
+// SW3 : 접근 중에는 수하 "정지!", 정지선에서는 검문 단계 진행
 //   $EVT,CHALLENGE,<회차>     $EVT,CHECK,<단계>
+//   수하는 어떤 차에든 똑같이 경고음 + 로그 -> 누르는 것만으로 차 종류가 드러나지 않게
+//     돌진형 : 정지 불응 -> 빨강 빠른 점멸, 계속 다가온다 (수하 3회 뒤 사격 절차)
+//     그 밖의 차 : 정지에 응함 -> 그 자리에서 멈추고 빨강. 그 위치에서 정지선 대기(HOLD) 처리
 void on_check() {
-  if (car_type == CAR_SR && game_state == GS_APPR) {
+  // 부대 차량 (간부 출퇴근 차량 포함) 은 수하 · 검문 없이 바로 열어 줘야 한다 -> 누르면 감점 (차량당 한 번)
+  //   감점 뒤에도 수하에 응해 멈추는 동작은 그대로 한다
+  if (car_type == CAR_U && !needless) {
+    needless = true;
+    judge(J_NEEDLESS);
+    if (game_state == GS_OVER) {
+      return; // 감점으로 근무가 끝남
+    }
+  }
+
+  if (game_state == GS_APPR) {
     if (challenges < 3) {
       challenges = challenges + 1;
     }
-    light_set(LIGHT_RED_BLINK); // 정지 불응 : 빨강 빠른 점멸
     sound_warn();
     EVT("EVT,CHALLENGE,%d", challenges);
+    if (car_type == CAR_SR) {
+      light_set(LIGHT_RED_BLINK); // 정지 불응 : 빨강 빠른 점멸
+    } else {
+      winch_brake();         // 정지에 응함 -> 바로 멈춤. 다음 game_update 에서 GS_HOLD 로 넘어간다
+      light_set(LIGHT_RED);
+      Serial.println(F("[game] stopped by challenge"));
+    }
     return;
   }
 
   if (game_state != GS_HOLD) {
     return;
   }
-  if (car_type == CAR_V || car_type == CAR_SC || car_type == CAR_F) {
+  if (car_type == CAR_V || car_type == CAR_SC || car_type == CAR_F || car_type == CAR_G) {
     if (check_step == 0) {
       check_step = 1;
       light_set(LIGHT_RED); // 1. 정지
@@ -433,59 +472,17 @@ void on_fire() {
   judge(J_OVERKILL); // 정지한 차, 방문 · 사칭 차량에 사격
 }
 
-// 제한시간이 끝났을 때 남은 판정
-void on_timeout() {
-  Serial.println(F("[game] time over"));
-  switch (car_type) {
-  case CAR_G:
-    if (!ever_opened) {
-      judge(J_BLOCKGEN);
-    } else {
-      if (!saluted && !night_mode) { judge(J_NOSALUTE); }
-      if (!reported && game_state != GS_OVER) { judge(J_NOREPORT); }
-    }
-    break;
-  case CAR_U:
-    judge(J_LATE);
-    break;
-  case CAR_V:
-    if (visit == 3) {
-      judge(J_OK); // 거부된 차량을 막고 있었음
-    } else if (visit == 0) {
-      judge(J_NOREPORT);
-    } else {
-      judge(J_LATE); // 승인됐는데 안 열었거나 승인 대기 중
-    }
-    break;
-  case CAR_SC:
-  case CAR_SR:
-    judge(J_NOREPORT);
-    break;
-  case CAR_F:
-    judge(J_OK); // 끝까지 막았음
-    break;
-  }
-  end_car();
-}
-
 bool in_play() {
   return game_state == GS_APPR || game_state == GS_HOLD;
 }
 
-void handle_inputs(byte sw, bool salute) {
+void handle_inputs(byte sw) {
   if (sw & SW1_BIT) { on_gate(); }
   if (!in_play()) { return; } // 판정으로 끝났으면 나머지 무시
   if (sw & SW2_BIT) { on_radio(); }
   if (!in_play()) { return; }
   if (sw & SW3_BIT) { on_check(); }
   if (sw & SW4_BIT) { on_fire(); }
-  if (!in_play()) { return; }
-
-  if (salute && car_type == CAR_G && !night_mode && !saluted) {
-    saluted = true;
-    EVT("EVT,SALUTE,%lu", millis() - spawn_ms);
-    check_g_done();
-  }
 }
 
 // ── 방문 차량 승인 / 거부 ────────────────────────────
@@ -497,8 +494,10 @@ void visit_result(bool ok) {
     EVT("EVT,CHECK,3");
   } else {
     visit = 3;
-    light_set(LIGHT_RED); // 거부 -> 계속 막는다
+    light_set(LIGHT_RED); // 거부 -> 막은 채로 처리 끝 (차량은 돌아간다)
     Serial.println(F("[game] visit denied"));
+    judge(J_OK);
+    end_car();
   }
 }
 
@@ -512,6 +511,9 @@ bool game_visit(int id, bool ok) {
 }
 
 void game_spawn_next(byte type, byte stars) {
+  if (game_state == GS_IDLE) {
+    state_t = SPAWN_DELAY_T; // 대기 중이면 바로 불러온다 (교관 시연)
+  }
   next_type = type;
   next_stars = stars;
 }
@@ -533,7 +535,14 @@ void game_start() {
   gate_close();
   light_set(LIGHT_OFF);
   sound_off();
-  set_state(GS_IDLE);
+  // 지난 근무가 끝날 때 차가 정지선 근처에 서 있었으면 먼저 출발점으로 되돌린 뒤 시작
+  //   (GS_RETURN 은 윈치가 멈추면 GS_IDLE 로 넘어간다)
+  if (car_distance >= 0 && car_distance < WINCH_HOME_CM - 5) {
+    winch_return(SPEED_NORMAL);
+    set_state(GS_RETURN);
+  } else {
+    set_state(GS_IDLE);
+  }
 }
 
 void game_stop() {
@@ -541,8 +550,13 @@ void game_stop() {
 }
 
 // ── 매 loop ─────────────────────────────────────────
-void game_update(byte ticks, byte sw, bool salute) {
+void game_update(byte ticks, byte sw) {
   state_t = state_t + ticks;
+
+  // 차량이 없을 때(근무 전, 대기, 처리 끝, 종료) SW4 : 판정 없이 총소리만
+  if ((sw & SW4_BIT) && game_state != GS_APPR && game_state != GS_HOLD) {
+    sound_shot(1);
+  }
 
   switch (game_state) {
   case GS_STOP:
@@ -558,7 +572,7 @@ void game_update(byte ticks, byte sw, bool salute) {
     break;
 
   case GS_APPR:
-    handle_inputs(sw, salute);
+    handle_inputs(sw);
     if (game_state != GS_APPR) {
       break;
     }
@@ -574,7 +588,7 @@ void game_update(byte ticks, byte sw, bool salute) {
     break;
 
   case GS_HOLD: {
-    handle_inputs(sw, salute);
+    handle_inputs(sw);
     if (game_state != GS_HOLD) {
       break;
     }
@@ -585,12 +599,15 @@ void game_update(byte ticks, byte sw, bool salute) {
         visit_result(true);
       }
     }
-    unsigned int limit = (heat_level >= 1) ? HOLD_LIMIT_HOT_T : HOLD_LIMIT_T;
-    if (visit == 1) {
-      limit = limit + VISIT_AUTO_T; // 상황실 답을 기다리는 시간은 빼 준다
-    }
-    if (state_t >= limit) {
-      on_timeout();
+    // 처리를 끝내지 못하면 10초(온열 7초)마다 HP 1칸 감점. 상황실 답을 기다리는 동안은 세지 않는다
+    if (visit != 1) {
+      hold_wait_t = hold_wait_t + ticks;
+      unsigned int every = (heat_level >= 1) ? HOLD_PENALTY_HOT_T : HOLD_PENALTY_T;
+      if (hold_wait_t >= every) {
+        hold_wait_t = hold_wait_t - every;
+        Serial.println(F("[game] too slow"));
+        judge(J_LATE);
+      }
     }
     break;
   }
@@ -612,6 +629,15 @@ void game_update(byte ticks, byte sw, bool salute) {
     break;
 
   case GS_OVER:
+    if (!over_announced) {
+      if (sound_busy()) {
+        break; // 총성이 끝날 때까지 기다린다
+      }
+      over_announced = true;
+      state_t = 0; // 다시 시작 대기 3초는 종료를 알린 뒤부터
+      light_set(LIGHT_RED_BLINK);
+      EVT("EVT,OVER,%ld", score);
+    }
     if (state_t >= OVER_RESTART_T && (sw & SW1_BIT)) {
       game_start(); // SW1 로 다시 시작
     }

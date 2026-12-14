@@ -11,7 +11,7 @@
     buzzer       부저 효과음 (Timer2 CTC + ISR)
     hp           NeoPixel HP
     searchlight  릴레이 탐조등
-    cds          조도센서 경례 / 야간모드
+    cds          조도센서 야간모드
     heat         DHT22 온열지수
     tick         20ms 게임 틱 (Timer1 오버플로 인터럽트)
     game         게임 흐름 (FSM)
@@ -63,11 +63,11 @@ void loop() {
   sound_static_update(pot_turning()); // 다이얼을 돌리는 동안 "지지직"
 
   sonar_update(); // 초음파 거리 (60ms 마다)
-  cds_update();   // 조도센서 -> 경례, 야간모드 -> 탐조등 요청
+  cds_update();   // 조도센서 -> 야간모드 -> 탐조등
   dht_update();   // 온습도 (2초마다) -> 열지수 단계
 
   // ── 게임 ─────────────────────────────────────────
-  game_update(tick_take(), sw_take(), salute_take());
+  game_update(tick_take(), sw_take());
 
   // ── 출력 ─────────────────────────────────────────
   winch_update();       // 윈치 (정지선 · 출발점에서 자동 정지)

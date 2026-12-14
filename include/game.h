@@ -39,8 +39,8 @@ extern byte gen_count;
 void game_begin();
 void game_start();
 void game_stop();
-// loop 에서 계속 부른다 : 지나간 틱 수, 스위치 깃발, 경례 여부
-void game_update(byte ticks, byte sw, bool salute);
+// loop 에서 계속 부른다 : 지나간 틱 수, 스위치 깃발
+void game_update(byte ticks, byte sw);
 
 // PC 명령용 (UART 에서 부른다)
 void game_spawn_next(byte type, byte stars); // 다음 차량 지정 (SPAWN)
