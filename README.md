@@ -23,7 +23,7 @@
 3. `py -m pip install -r pc/requirements.txt` (처음 한 번)
 4. `py pc/guardpost_pc.py` → 포트 선택 → 연결 → **근무 시작 (무작위)** 또는 **교관 모드 시작**
 
-전원: USB 먼저, 어댑터 5V 나중. 서보 · TB6612(VM) · 릴레이는 어댑터 5V, GND 는 모두 공통.
+전원: USB 먼저, 어댑터 5V 나중. 서보 · TB6612(VM) · 릴레이 부하(COM)는 어댑터 5V, GND 는 모두 공통.
 
 ## 조작
 
