@@ -17,8 +17,8 @@
 const int SERVO_PIN = 9;        // D9 = PB1 = OC1A (Timer1 출력 핀이라 바꿀 수 없음)
 const int PULSE_MIN = 500;      // 0도   펄스 폭 (us)  10차시와 같은 값
 const int PULSE_MAX = 2400;     // 180도 펄스 폭 (us)
-const int GATE_OPEN_DEG = 90;   // 차단기 열림 (막대 올림) : 조립 후 맞추기
-const int GATE_CLOSE_DEG = 180; // 차단기 닫힘 (막대 내림) : 조립 후 맞추기
+const int GATE_OPEN_DEG = 180; // 차단기 열림 (막대 올림) : 조립한 혼 방향에 맞춤 (180도에서 막대가 선다)
+const int GATE_CLOSE_DEG = 90; // 차단기 닫힘 (막대 내림)
 
 bool gate_is_open = false; // 지금 차단기가 열려 있는가
 
