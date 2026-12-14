@@ -1,7 +1,7 @@
 // ── NeoPixel 링 (16개, RGBW) : HP ─────────────────────
 // 링 뒷면 : Data Input -> D6,  Power 5V DC -> UNO 5V,  Power Signal Ground -> GND
 //   7차시는 Data In 을 A4 에 연결하지만 A4 는 노랑 LED 라서 D6 을 쓴다.
-//   전원은 7차시처럼 UNO 5V. 밝기를 낮게(최대 48) 두어 16칸을 켜도 약 60mA 라 USB 로 충분하다.
+//   전원은 7차시처럼 UNO 5V. 밝기를 낮게(최대 4) 두어 16칸을 켜도 수 mA 라 USB 로 충분하다.
 //   데이터와 전원이 모두 UNO 에서 나오므로 "전원 없는 NeoPixel 에 신호가 들어가는" 일이 없다.
 //
 // 링은 G, R, B, W 순서로 받지만 NEO_GRBW 를 알려 주면 라이브러리가 맞춰 준다 (7차시)
@@ -12,7 +12,7 @@
 #include <Adafruit_NeoPixel.h>
 
 const int NEO_PIN = 6;                 // D6 (PD6)
-const byte NEO_BRIGHT = 48;            // 밝기 (0 ~ 255). USB 전원 부담을 줄이려고 낮게
+const byte NEO_BRIGHT = 4;          // 밝기 (0 ~ 255). USB 전원 부담을 줄이려고 낮게
 const unsigned long HP_FLASH_MS = 120; // 깎인 칸 깜박이는 간격
 
 Adafruit_NeoPixel ring(HP_MAX, NEO_PIN, NEO_GRBW + NEO_KHZ800);
