@@ -50,7 +50,8 @@ JUDGE_KO = {"OK": "정상 처리", "LATE": "지연", "BLOCKGEN": "장성 차단"
             "NOREPORT": "보고 누락", "BADCH": "틀린 채널", "BREACH": "돌파 · 수상 차량 통과",
             "FAKE": "사칭 차량 통과", "EARLYFIRE": "절차 위반 사격", "OVERKILL": "과잉 대응",
             "CHECKSKIP": "검문 생략", "FRIENDLY": "아군 사격",
-            "NEEDLESS": "불필요한 수하 · 검문", "NOCHECKGEN": "장성 차량 검문 생략"}
+            "NEEDLESS": "불필요한 수하 · 검문", "NOCHECKGEN": "장성 차량 검문 생략",
+            "SLEEP": "선임 수면 중 차량 통과"}
 # HP 가 다 닳았을 때 화면에 띄울 사유
 JUDGE_REASON = {"LATE": "차량 처리 지연", "BLOCKGEN": "장성 차량을 막아 세움",
                 "NOREPORT": "상황 보고 누락",
@@ -58,7 +59,8 @@ JUDGE_REASON = {"LATE": "차량 처리 지연", "BLOCKGEN": "장성 차량을 �
                 "FAKE": "장성 사칭 차량을 통과시킴", "EARLYFIRE": "수하 절차 없이 사격",
                 "OVERKILL": "정지에 응한 차량에 사격 (과잉 대응)", "CHECKSKIP": "검문 생략",
                 "FRIENDLY": "아군 차량에 사격", "NEEDLESS": "부대 차량을 수하 · 검문함",
-                "NOCHECKGEN": "장성 차량을 검문 없이 통과시킴"}
+                "NOCHECKGEN": "장성 차량을 검문 없이 통과시킴",
+                "SLEEP": "선임이 자는 동안 차량을 들여보냄"}
 # 교관 모드 차량 메뉴 : (버튼 이름, SPAWN 종류, 번호판 지정)
 #   번호판 지정 : unit 부대 차량 / staff 간부 출퇴근 / civil 민간(미등록) / forged 위조 군 번호판 / None 자동
 SPAWN_MENU = [("장성 차량", "G", None), ("장성 사칭 차량", "F", None),
@@ -99,6 +101,7 @@ CIVIL_COLORS = ["#d8d8d8", "#f4f4f4", "#3060a0", "#a03030", "#404040", "#c09040"
 STOP_CM = 8       # 정지선 (펌웨어 WINCH_STOP_CM)
 FAR_CM = 50       # 화면 왼쪽 끝에 해당하는 거리
 READ_CM = 30      # 이 거리보다 가까워야 번호판이 읽힌다
+CAR_MAX_SPEED = 20  # 그림 속 차가 움직이는 최대 속도 (cm/s). 이보다 빠른 변화는 튀는 값으로 본다
 
 # 신호등 : $STAT 의 light_mode (펌웨어 traffic_light.h)
 #   (빨강, 노랑, 초록 켜짐, 점멸 간격 ms 또는 0, 화면 글)
@@ -316,6 +319,13 @@ class App:
         self.dist = FAR_CM    # 초음파 거리 (cm). 못 재면 이전 값 유지
         self.scene_d = FAR_CM # 그림 속 차 위치 (부드럽게 따라가는 값)
         self.far_cm = FAR_CM  # 화면 왼쪽 끝 거리 : 차가 더 멀리서 출발하면 그만큼 넓힌다
+        # 그림 속 차 위치 = 초음파 거리. 튀는 값은 세 겹으로 거른다
+        #   ① 최근 5개 중앙값 : 한두 번 튀는 값(막대 반사, 뒷벽)은 무시
+        #   ② 1cm 안쪽 변화는 무시 : 가만히 있는 차가 떨지 않게
+        #   ③ 초당 CAR_MAX_SPEED cm 보다 빨리 움직이지 않게
+        self.track = []         # 이번 차량의 최근 거리 값
+        self.car_target = None  # 그림 속 차가 가야 할 거리
+        self.t_frame = time.time()
         self.gate_open = False
         self.night = False
         self.hp = 16          # $EVT,HP 로 받은 남은 칸
@@ -323,6 +333,7 @@ class App:
         self.over_cv = None   # 영창 / 국군교도소 화면
         self.fx_cv = None     # 진급 / 전역 화면
         self.next_plate = None  # 교관 모드로 지정한 다음 차량의 번호판 종류
+        self.manual = False     # 교관 모드로 시작했는가 (고른 차만 나온다)
         self.rank_idx = 0     # 계급 (RANKS 번호)
         self.hobong = 1       # 호봉
         self.discharged = False  # 전역했는가 (전역하면 근무 종료)
@@ -330,6 +341,7 @@ class App:
         self.pot = None       # 다이얼 ADC 값 ($STAT). 아직 못 받았으면 None
         self.ch = None        # 무전 채널 ($STAT)
         self.fire_until = 0   # 사격 : 신호등 3개 번쩍임이 끝나는 시각
+        self.senior = -1      # 선임 깨우기 진행률 % ($STAT, 흔든 횟수 / 8). -1 = 깨어 있음
 
         self._build()
         self.refresh_ports()
@@ -363,15 +375,28 @@ class App:
         self.vars = {}
         rows = [("state", "근무 상태"), ("car", "차량"), ("dist", "거리"), ("ch", "무전 주파수"),
                 ("temp", "온도 / 습도"), ("heat", "열지수"), ("hp", "HP"), ("score", "점수"),
-                ("rank", "계급")]
-        for i, (key, text) in enumerate(rows):
-            ttk.Label(cctv, text=text).grid(row=i, column=0, sticky="w")
+                ("rank", "계급"), ("senior", "선임")]
+        r = 0  # grid 줄 번호 (HP, 계급 아래에 막대 줄이 하나씩 더 들어간다)
+        for key, text in rows:
+            ttk.Label(cctv, text=text).grid(row=r, column=0, sticky="w")
             v = tk.StringVar(value="-")
-            ttk.Label(cctv, textvariable=v, font=("맑은 고딕", 11, "bold")).grid(row=i, column=1, sticky="w", padx=6)
+            ttk.Label(cctv, textvariable=v, font=("맑은 고딕", 11, "bold")).grid(row=r, column=1, sticky="w", padx=6)
             self.vars[key] = v
-        self.vars["rank"].set(self.rank_text())
-        self.hp_bar = ttk.Progressbar(cctv, maximum=16, length=200)
-        self.hp_bar.grid(row=len(rows), column=0, columnspan=2, pady=4, sticky="we")
+            r += 1
+            if key == "hp":  # HP 막대 : 남은 칸만큼
+                self.hp_bar = ttk.Progressbar(cctv, maximum=16, length=200)
+                self.hp_bar.grid(row=r, column=1, sticky="w", padx=6, pady=(0, 4))
+                r += 1
+            if key == "rank":  # 호봉 칸 : 이 계급의 최대 호봉만큼 칸, 지금 호봉만큼 채움
+                self.rank_cv = tk.Canvas(cctv, width=200, height=16, highlightthickness=0, bg=self.root.cget("bg"))
+                self.rank_cv.grid(row=r, column=1, sticky="w", padx=6, pady=(0, 4))
+                r += 1
+            if key == "senior":  # 깨우기 막대 : 흔든 횟수만큼 차오른다
+                self.senior_bar = ttk.Progressbar(cctv, maximum=100, length=200)
+                self.senior_bar.grid(row=r, column=1, sticky="w", padx=6, pady=(0, 4))
+                r += 1
+        self.show_rank()
+        self.vars["senior"].set("근무 중 (깨어 있음)")
 
         # 오늘의 채널표 · 방문 명단 (PC 화면에만 보인다)
         today = ttk.LabelFrame(left, text="장성 방문 명단 / 참고 책자", padding=6)
@@ -398,17 +423,20 @@ class App:
 
         # 근무
         duty = ttk.LabelFrame(left, text="근무", padding=6)
-        duty.pack(fill="x")
-        ttk.Button(duty, text="근무 시작", command=self.start_duty).pack(side="left")
+        duty.pack(fill="x", pady=(0, 6))
+        ttk.Button(duty, text="근무 시작 (무작위)", command=self.start_duty).pack(side="left")
+        # 교관 모드 시작 : 차량이 저절로 오지 않고, 교관 모드에서 고른 차만 온다 (시연용)
+        ttk.Button(duty, text="교관 모드 시작", command=lambda: self.start_duty(manual=True)).pack(side="left", padx=(4, 0))
         ttk.Button(duty, text="근무 종료", command=lambda: self.send("STOP")).pack(side="left", padx=4)
 
         # 방문 승인
-        visit = ttk.LabelFrame(left, text="방문 차량 확인 요청", padding=6)
-        visit.pack(fill="x", pady=6)
+        #   (왼쪽 칸이 길어져 오른쪽 근무일지 위에 둔다. pack 은 근무일지를 만들 때)
+        visit = ttk.LabelFrame(right, text="방문 차량 확인 요청", padding=6)
+        self.visit_frame = visit
         self.visit_lbl = ttk.Label(visit, text="요청 없음")
-        self.visit_lbl.pack(anchor="w")
+        self.visit_lbl.pack(side="left")
         vb = ttk.Frame(visit)
-        vb.pack(anchor="w")
+        vb.pack(side="right")
         self.visit_ok = ttk.Button(vb, text="승인", state="disabled", command=lambda: self.answer_visit(1))
         self.visit_ok.pack(side="left")
         self.visit_no = ttk.Button(vb, text="거부", state="disabled", command=lambda: self.answer_visit(0))
@@ -417,7 +445,8 @@ class App:
         # 교관 모드
         teach = ttk.LabelFrame(left, text="교관 모드", padding=6)
         teach.pack(fill="x")
-        ttk.Label(teach, text="차량 불러오기 (대기 중이면 바로, 처리 중이면 다음 차량으로)").pack(anchor="w")
+        ttk.Label(teach, text="차량 불러오기 (대기 중이면 바로, 처리 중이면 다음 차량으로)\n"
+                              "교관 모드 시작이면 여기서 고른 차만 온다").pack(anchor="w")
         sp = ttk.Frame(teach)
         sp.pack(anchor="w", pady=(2, 0))
         for i, (label, code, plate) in enumerate(SPAWN_MENU):  # 2 줄씩
@@ -426,7 +455,11 @@ class App:
                 row=i // 2, column=i % 2, sticky="we", padx=1, pady=1)
         self.next_lbl = ttk.Label(teach, text="다음 차량 : 무작위", foreground="#1f3a5f")
         self.next_lbl.pack(anchor="w")
-        ttk.Button(teach, text="호봉 +1 (진급 시연)", command=self.add_hobong).pack(anchor="w", pady=(2, 0))
+        extra = ttk.Frame(teach)
+        extra.pack(anchor="w", pady=(2, 0))
+        ttk.Button(extra, text="호봉 +1 (진급 시연)", command=self.add_hobong).pack(side="left")
+        ttk.Button(extra, text="선임 재우기", command=lambda: self.send("SLEEP,1")).pack(side="left", padx=(4, 0))
+        ttk.Button(extra, text="선임 깨우기", command=lambda: self.send("SLEEP,0")).pack(side="left", padx=(4, 0))
         sim = ttk.Frame(teach)
         sim.pack(anchor="w", pady=4)
         ttk.Label(sim, text="가상 온도").pack(side="left")
@@ -464,6 +497,7 @@ class App:
         self.graph.pack(fill="x")
 
         # 근무일지
+        self.visit_frame.pack(fill="x", pady=(6, 0))
         lf = ttk.LabelFrame(right, text="근무일지", padding=4)
         lf.pack(fill="both", expand=True, pady=(6, 0))
         self.log = tk.Text(lf, width=70, height=14, state="disabled", font=("맑은 고딕", 9))
@@ -536,17 +570,28 @@ class App:
 
     # ── 호봉 · 진급 · 전역 ──────────────────────────────
     def rank_text(self):
-        name, top = RANKS[self.rank_idx]
-        return f"{name} {self.hobong}호봉 (/{top})"
+        return f"{RANKS[self.rank_idx][0]} {self.hobong}호봉"
+
+    def show_rank(self):
+        """계급 글자 + 호봉 칸 그리기 (최대 호봉만큼 칸, 지금 호봉만큼 채움)"""
+        self.vars["rank"].set("전역" if self.discharged else self.rank_text())
+        c = self.rank_cv
+        c.delete("all")
+        top = RANKS[self.rank_idx][1]
+        gap, w = 3, (196 - 3 * (top - 1)) / top
+        for i in range(top):
+            x = 1 + i * (w + gap)
+            filled = self.discharged or i < self.hobong
+            c.create_rectangle(x, 2, x + w, 14, fill="#2f6fd0" if filled else "", outline="#2f6fd0")
 
     def reset_rank(self):
         self.rank_idx = 0
         self.hobong = 1
         self.discharged = False
-        self.vars["rank"].set(self.rank_text())
+        self.show_rank()
 
     def add_hobong(self):
-        """감점 없이 차량을 처리했을 때 (또는 교관 시연 버튼) : 1호봉 올리기"""
+        """차량을 정상 처리했을 때 (판정 OK, 또는 교관 시연 버튼) : 1호봉 올리기"""
         if self.discharged:
             return
         name, top = RANKS[self.rank_idx]
@@ -562,20 +607,22 @@ class App:
             self.show_fx("진급", f"{new}으로 진급하였습니다", ending=False)  # 이병 · 일병 · 상병 · 병장 모두 받침 ㅇ
         else:
             self.write_log(f"[호봉] {self.rank_text()}")
-        self.vars["rank"].set(self.rank_text())
+        self.show_rank()
 
     def discharge(self):
         """병장 만기 -> 전역 : 큰 글씨 화면, 근무 종료"""
         self.discharged = True
-        self.vars["rank"].set("전역")
+        self.show_rank()
         self.write_log("[전역] 병장 만기 전역! 근무를 마칩니다")
         self.show_fx("전역", "병장 만기 전역을 축하합니다!", ending=True)
         if self.link.ser:
             self.send("STOP")  # 근무 종료 (UNO 는 $EVT,OVER 를 보낸다)
 
-    def start_duty(self):
+    def start_duty(self, manual=False):
+        """근무 시작. manual = 교관 모드 ($START,T) : UNO 가 차량을 무작위로 내보내지 않고 SPAWN 으로 고른 차만 낸다"""
+        self.manual = manual
         self.reset_rank()
-        self.next_lbl.config(text="다음 차량 : 무작위")
+        self.next_lbl.config(text="다음 차량 : 아래에서 고르세요" if manual else "다음 차량 : 무작위")
         chans = [self.chtbl[d] for d in DEPTS]  # 미리 배부한 CEOI 의 채널표
         self.gen_list = sorted(random.sample(range(1, 5), random.randint(1, 2)))
         self.today_lbl.config(text="장성 방문 명단 : " + ", ".join(f"별 {s}개" for s in self.gen_list)
@@ -587,8 +634,9 @@ class App:
         self.open_logfile()
         self.send("CHTBL," + ",".join(str(c) for c in chans))
         self.send("GEN," + ",".join(str(s) for s in self.gen_list))
-        self.send("START")
-        self.write_log("[PC] 근무 시작 : CEOI 배부, 장성 방문 명단 " + str(self.gen_list))
+        self.send("START,T" if manual else "START")
+        self.write_log(("[PC] 교관 모드 시작 (고른 차량만 출현)" if manual else "[PC] 근무 시작")
+                       + " : CEOI 배부, 장성 방문 명단 " + str(self.gen_list))
 
     def send_sim(self):
         try:
@@ -660,6 +708,17 @@ class App:
                 self.pot = int(f[11])
             except ValueError:
                 pass
+        if len(f) >= 13:  # 선임 깨우기 진행률 (깨어 있으면 -1)
+            try:
+                self.senior = int(f[12])
+            except ValueError:
+                pass
+            if self.senior < 0:
+                self.vars["senior"].set("근무 중 (깨어 있음)")
+                self.senior_bar["value"] = 0
+            else:
+                self.vars["senior"].set(f"수면 중 Zzz (깨우기 {(self.senior * 8 + 50) // 100}/8)")
+                self.senior_bar["value"] = self.senior
         if ch.isdigit():
             self.ch = int(ch)
         self.vars["state"].set(STATE_KO.get(state, state))
@@ -670,8 +729,7 @@ class App:
         try:
             if int(dist) >= 0:
                 self.dist = int(dist)
-                if self.car_visible() and self.dist > self.far_cm:
-                    self.far_cm = min(self.dist + 5, 150)  # 너무 먼 값(벽 반사)은 150cm 까지만
+                self.track_car(state)
         except ValueError:
             pass
         f_now = self.freq_now()
@@ -695,7 +753,8 @@ class App:
             plate, style, color = self.make_car_plate(kind, stars)
             self.car = {"id": cid, "kind": kind, "stars": stars, "challenges": [], "t0": time.time(),
                         "plate": plate, "style": style, "color": color}
-            self.scene_d = self.dist  # 새 차는 지금 거리에서 바로 그린다
+            self.track = []          # 새 차 : 위치 기록 새로 시작
+            self.car_target = None
             self.gate_open = False
             # 종류는 숨기고 번호판만 남긴다 (정체는 판정 때 공개)
             self.write_log(f"[차량] #{cid} 접근 (번호판 {plate})")
@@ -732,7 +791,7 @@ class App:
             self.write_log(f"[판정] #{cid} {JUDGE_KO.get(res, res)} ({delta})")
             if res != "OK":
                 self.penalties.append(res)
-            elif delta.lstrip("+").isdigit() and int(delta) > 0:  # 감점 없이 처리 (+10) -> 1호봉
+            else:  # 정상 처리 (OK) -> 1호봉. 중간에 감점이 있었어도 끝내 통과시켰으면 오른다
                 self.root.after(1500, self.add_hobong)  # 판정 글이 먼저 보이게 잠깐 뒤에
             if self.car:
                 who = CAR_KO.get(self.car["kind"], self.car["kind"])
@@ -755,6 +814,12 @@ class App:
         elif ev == "HEAT":
             lv = int(a[0])
             self.write_log(f"[온열] {HEAT_KO[min(lv, 3)]} 단계" + (" - 의무대에 교대 요청!" if lv >= 2 else ""))
+        elif ev == "SLEEP":
+            if a[0] == "1":
+                self.write_log(f"[선임] 잠들었습니다 - 다이얼을 좌우로 크게 {a[1]}번 흔들어 깨우세요")
+            else:
+                self.write_log("[선임] 깨어났습니다" + (" (흔들어 깨움)" if a[1] == "1" else "")
+                               + " - 무전 주파수를 다시 맞추세요")
         elif ev == "NIGHT":
             self.night = a[0] == "1"
             self.write_log("[야간] 야간모드 " + ("시작 (탐조등 ON)" if a[0] == "1" else "해제"))
@@ -791,7 +856,7 @@ class App:
     def make_car_plate(self, kind, stars):
         """차량 종류에 맞는 (번호판, 판 모양, 차 색) 만들기"""
         want, self.next_plate = self.next_plate, None  # 교관 모드로 지정한 번호판 종류 (한 번만)
-        self.next_lbl.config(text="다음 차량 : 무작위")
+        self.next_lbl.config(text="다음 차량 : 아래에서 고르세요" if self.manual else "다음 차량 : 무작위")
         if kind == "U" and want == "unit":
             return random.choice(self.unit_cars)[0], "mil", "#556b2f"
         if kind == "U" and want == "staff":
@@ -825,6 +890,18 @@ class App:
                 plate, style, color = civil_plate(), "civil", random.choice(CIVIL_COLORS)
             if plate not in known:
                 return plate, style, color
+
+    def track_car(self, state):
+        """초음파 값으로 그림 속 차가 갈 거리 정하기 (0.5초마다, 차량이 보이는 동안)"""
+        if self.car is None or state not in ("APPR", "HOLD", "PASS"):
+            return
+        self.track = (self.track + [self.dist])[-5:]
+        med = sorted(self.track)[len(self.track) // 2]  # ① 중앙값
+        if self.car_target is None:  # 첫 값 = 출발 거리
+            self.car_target = self.scene_d = med
+            self.far_cm = min(max(FAR_CM, med + 5), 150)
+        elif abs(med - self.car_target) >= 1:  # ② 1cm 안쪽은 무시
+            self.car_target = med
 
     def car_visible(self):
         return self.car is not None and self.state in ("APPR", "HOLD", "PASS")
@@ -925,7 +1002,7 @@ class App:
         if not self.link.ser:
             messagebox.showwarning("다시 시작", "UNO 가 연결되어 있지 않습니다")
             return
-        self.start_duty()
+        self.start_duty(manual=self.manual)  # 지난 근무와 같은 모드로
 
     def ask_restart(self, score):
         if messagebox.askyesno("근무 종료", f"근무 종료\n최종 점수 : {score}\n근무일지는 logs 폴더에 저장됩니다.\n\n"
@@ -1162,10 +1239,13 @@ class App:
             "5. 정지에 응한 차량, 아군 차량에는 절대 사격하지 않는다",
             "※ 절차를 어긴 사격은 군사법원에 회부된다"]),
         ("제4조  처리 시간 · 혹서기 · 야간", [
-            "· 정지선에 선 차량은 10초 안에 모든 절차를 끝낸다",
-            "  (못 끝내면 10초마다 HP 1칸 감점, 상황실 답을 기다리는 시간은 제외)",
-            "· 온열지수 주의 단계 이상 : 감점 간격 10초 → 7초",
-            "· 어두워지면 야간 근무 : 탐조등 자동 점등"]),
+            "· 정지선에 선 차량은 20초 안에 모든 절차를 끝낸다",
+            "  (못 끝내면 20초마다 HP 1칸 감점, 상황실 답을 기다리는 시간은 제외)",
+            "· 온열지수 주의 단계 이상 : 감점 간격 20초 → 14초",
+            "· 어두워지면 야간 근무 : 탐조등 자동 점등",
+            "· 야간에는 선임이 잠들 수 있다. 무전 다이얼을 좌우로 30도 이상씩 8번 흔들어 깨운다",
+            "  (깨운 뒤에는 무전 주파수를 다시 맞춘다)",
+            "※ 선임이 자는 동안 차단기를 열어 차량을 들이면 영창"]),
     ]
     RULES_RIGHT = [
         ("부대 차량  (부대 차량 목록 · 간부 출퇴근 차량)", [
@@ -1344,6 +1424,9 @@ class App:
         c.create_rectangle(bx + 12, ground - 70, bx + 42, ground - 45,
                            fill="#ffe080" if self.night else "#a0d0f0", outline="#555")
         c.create_text((bx + W - 12) / 2 + 12, ground - 20, text="위병소", font=("맑은 고딕", 10, "bold"))
+        if self.senior >= 0:  # 선임 수면 중 : 위병소 위에 Zzz (흔들리듯 깜박)
+            zz = "Zzz" if int(time.time() * 2) % 2 else "Zz"
+            c.create_text(W - 30, ground - 112, text=zz, fill="#4060ff", font=("맑은 고딕", 14, "bold italic"))
 
         # 탐조등 불빛 (야간)
         if self.night:
@@ -1368,7 +1451,13 @@ class App:
 
         # 차 : 앞범퍼 x 위치 = 거리 (FAR_CM 이면 화면 왼쪽 끝, STOP_CM 이면 정지선)
         if self.car_visible():
-            self.scene_d += (self.dist - self.scene_d) * 0.25  # 부드럽게 따라가기
+            now = time.time()
+            dt, self.t_frame = now - self.t_frame, now
+            if self.car_target is None:
+                self.car_target = self.scene_d = self.far_cm
+            step = (self.car_target - self.scene_d) * 0.2           # 부드럽게 따라가기
+            limit = CAR_MAX_SPEED * min(dt, 0.2)                     # ③ 속도 제한
+            self.scene_d += max(-limit, min(limit, step))
             d = min(max(self.scene_d, 0), self.far_cm + 10)
             px_per_cm = (stop_x - 40) / (self.far_cm - STOP_CM)
             fx = stop_x - (d - STOP_CM) * px_per_cm  # 앞범퍼
